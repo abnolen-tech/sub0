@@ -5,7 +5,7 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 ![Cost $0.00 Strict](https://img.shields.io/badge/cost-%240.00%20strict-brightgreen.svg)
 ![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey.svg)
-![CI Status](https://img.shields.io/badge/CI-GitHub%20Actions-informational.svg)
+[![Sub0 CI](https://github.com/abnolen-tech/sub0/actions/workflows/ci.yml/badge.svg)](https://github.com/abnolen-tech/sub0/actions/workflows/ci.yml)
 
 ---
 
