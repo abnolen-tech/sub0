@@ -1,0 +1,5 @@
+provider,model_slug,cost_usd_per_1m_tokens,context_window,typical_latency_ms,best_use_case
+Google AI Studio,gemini-4-hydrogen,0.00,1048576,650,Central planning & multimodal reasoning
+Groq,groq/openai/gpt-oss-20b,0.00,131072,180,Low-latency drafting & quick summaries
+OpenRouter,openrouter/openrouter/free,0.00,131072,950,Deep coding review & structured analysis
+Local Ollama,ollama_chat/gpt-oss:20b,0.00,32768,420,100% offline privacy-sensitive tasks

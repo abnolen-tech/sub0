@@ -1,0 +1,299 @@
+"""Fail-closed $0.00 configuration and guardrails for Sub0."""
+
+from __future__ import annotations
+
+import os
+import re
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Mapping
+from urllib.parse import urlparse
+
+from dotenv import load_dotenv
+
+
+class PaidModelBlockedError(RuntimeError):
+    """Raised whenever a request attempts to use a paid, unverified, or disallowed model."""
+
+
+class UntrustedProviderError(PaidModelBlockedError):
+    """Raised whenever a request targets an unapproved provider or non-loopback local host."""
+
+
+class TokenCapExceededError(PaidModelBlockedError):
+    """Raised when configured or requested tokens exceed the $0.00 safety cap."""
+
+
+class RateLimitExceededError(RuntimeError):
+    """Raised when local RPM or RPD rate caps are exceeded."""
+
+
+FREE_GEMINI_MODELS: frozenset[str] = frozenset(
+    {
+        "gemini-4-hydrogen",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
+        "gemini-2.0-flash-lite",
+        "gemma-3-27b-it",
+        "gemma-3-12b-it",
+        "gemma-3-4b-it",
+    }
+)
+
+FREE_GROQ_MODELS: frozenset[str] = frozenset(
+    {
+        "openai/gpt-oss-20b",
+        "openai/gpt-oss-120b",
+        "qwen/qwen3.8-27b",
+        "llama-3.3-70b-versatile",
+        "meta-llama/llama-4-scout-17b-16e-instruct",
+        "qwen/qwen3-32b",
+        "gemma2-9b-it",
+        "deepseek-r1-distill-llama-70b",
+    }
+)
+
+ALLOWED_OLLAMA_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
+
+PAID_MODEL_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"gemini-4-neon", re.IGNORECASE),
+    re.compile(r"(^|[-_/])pro($|[-_/])", re.IGNORECASE),
+    re.compile(r"(^|[-_/])ultra($|[-_/])", re.IGNORECASE),
+    re.compile(r"(argon|carbon|imagen|veo|deep-research)", re.IGNORECASE),
+    re.compile(r"(whisper|tts|playai)", re.IGNORECASE),
+    re.compile(r"(^|[-_/])(gpt-4|gpt-5|o1|o3|o4|claude)($|[-_/])", re.IGNORECASE),
+)
+
+DEFAULT_ROOT_MODEL = "gemini-4-hydrogen"
+DEFAULT_GROQ_MODEL = "groq/openai/gpt-oss-20b"
+DEFAULT_OPENROUTER_MODEL = "openrouter/openrouter/free"
+DEFAULT_OLLAMA_MODEL = "ollama_chat/gpt-oss:20b"
+DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434"
+
+
+@dataclass(frozen=True)
+class TokenAndRateCaps:
+    """Hard caps to keep free-tier usage within safe $0.00 quotas."""
+
+    max_input_tokens: int = 8192
+    max_output_tokens: int = 4096
+    requests_per_minute: int = 15
+    requests_per_day: int = 250
+
+    def __post_init__(self) -> None:
+        if self.max_input_tokens <= 0 or self.max_output_tokens <= 0:
+            raise ValueError("Token caps must be positive integers.")
+        if self.requests_per_minute <= 0 or self.requests_per_day <= 0:
+            raise ValueError("Rate caps must be positive integers.")
+
+    def check_token_caps(
+        self,
+        *,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+    ) -> None:
+        """Raise TokenCapExceededError if token counts exceed configured caps."""
+        if input_tokens < 0 or output_tokens < 0:
+            raise ValueError("Token counts cannot be negative.")
+        if input_tokens > self.max_input_tokens:
+            raise TokenCapExceededError(
+                f"Input tokens ({input_tokens}) exceed cap ({self.max_input_tokens})."
+            )
+        if output_tokens > self.max_output_tokens:
+            raise TokenCapExceededError(
+                f"Output tokens ({output_tokens}) exceed cap ({self.max_output_tokens})."
+            )
+
+
+@dataclass
+class RateLimiter:
+    """In-memory sliding-window rate limiter enforcing RPM and RPD caps."""
+
+    caps: TokenAndRateCaps = field(default_factory=TokenAndRateCaps)
+    _minute_window: deque[float] = field(default_factory=deque, init=False, repr=False)
+    _day_window: deque[float] = field(default_factory=deque, init=False, repr=False)
+
+    def check_and_record(self, now: float | None = None) -> None:
+        """Record a request or raise RateLimitExceededError if caps would be exceeded."""
+        ts = time.monotonic() if now is None else now
+        while self._minute_window and ts - self._minute_window[0] >= 60.0:
+            self._minute_window.popleft()
+        while self._day_window and ts - self._day_window[0] >= 86400.0:
+            self._day_window.popleft()
+
+        if len(self._minute_window) >= self.caps.requests_per_minute:
+            raise RateLimitExceededError(
+                f"RPM cap exceeded ({self.caps.requests_per_minute}/min)."
+            )
+        if len(self._day_window) >= self.caps.requests_per_day:
+            raise RateLimitExceededError(
+                f"RPD cap exceeded ({self.caps.requests_per_day}/day)."
+            )
+
+        self._minute_window.append(ts)
+        self._day_window.append(ts)
+
+
+def enforce_no_vertexai(env: Mapping[str, str] | None = None) -> None:
+    """Enforce GOOGLE_GENAI_USE_VERTEXAI=FALSE so Vertex AI billing is never used."""
+    source = os.environ if env is None else env
+    raw = source.get("GOOGLE_GENAI_USE_VERTEXAI")
+    if raw is not None and raw.strip().upper() != "FALSE":
+        raise PaidModelBlockedError(
+            "Vertex AI is blocked under the $0.00 policy: "
+            f"GOOGLE_GENAI_USE_VERTEXAI must be FALSE (got {raw!r})."
+        )
+    if env is None:
+        os.environ["GOOGLE_GENAI_USE_VERTEXAI"] = "FALSE"
+
+
+def validate_ollama_base_url(base_url: str | None) -> str:
+    """Ensure Ollama base URL points strictly to localhost, 127.0.0.1, or ::1."""
+    candidate = (base_url or DEFAULT_OLLAMA_BASE_URL).strip()
+    parsed = urlparse(candidate)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in {"http", "https"} or host not in ALLOWED_OLLAMA_HOSTS:
+        raise UntrustedProviderError(
+            f"Ollama base URL '{candidate}' is blocked; host must be localhost, 127.0.0.1, or ::1."
+        )
+    return candidate
+
+
+def _check_paid_patterns(model: str) -> None:
+    for pattern in PAID_MODEL_PATTERNS:
+        if pattern.search(model):
+            raise PaidModelBlockedError(
+                f"Model '{model}' matched paid-model denylist pattern '{pattern.pattern}'."
+            )
+
+
+def normalize_ollama_model(raw_model: str) -> str:
+    """Normalize an Ollama model slug to use the ollama_chat/ LiteLLM prefix."""
+    clean = raw_model.strip()
+    if clean.startswith(("ollama/", "ollama_chat/")):
+        return clean
+    return f"ollama_chat/{clean}"
+
+
+def validate_model(
+    model: str,
+    *,
+    ollama_base_url: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Fail-closed validation for ADK and LiteLLM model identifiers."""
+    enforce_no_vertexai(env)
+
+    clean = (model or "").strip()
+    if not clean:
+        raise PaidModelBlockedError("Empty model identifier is not allowed.")
+
+    _check_paid_patterns(clean)
+
+    if clean.startswith("groq/"):
+        inner = clean.removeprefix("groq/")
+        if inner not in FREE_GROQ_MODELS:
+            raise PaidModelBlockedError(
+                f"Groq model '{clean}' is not in the $0.00 allowlist."
+            )
+        return clean
+
+    if clean.startswith("openrouter/"):
+        if clean in {"openrouter/openrouter/free", "openrouter/free"} or clean.endswith(":free"):
+            return clean
+        raise PaidModelBlockedError(
+            f"OpenRouter model '{clean}' must end with ':free' under the $0.00 policy."
+        )
+
+    if clean.startswith(("ollama/", "ollama_chat/")):
+        validate_ollama_base_url(ollama_base_url)
+        return clean
+
+    gemini_name = clean
+    if clean.startswith("gemini/"):
+        gemini_name = clean.removeprefix("gemini/")
+    elif clean.startswith("google/"):
+        gemini_name = clean.removeprefix("google/")
+
+    if gemini_name in FREE_GEMINI_MODELS:
+        return clean
+
+    raise PaidModelBlockedError(
+        f"Model '{clean}' is not on the verified $0.00 allowlist."
+    )
+
+
+@dataclass(frozen=True)
+class Sub0Config:
+    """Validated $0.00 configuration for the Sub0 agent hierarchy."""
+
+    root_model: str = DEFAULT_ROOT_MODEL
+    groq_model: str = DEFAULT_GROQ_MODEL
+    openrouter_model: str = DEFAULT_OPENROUTER_MODEL
+    ollama_model: str | None = None
+    ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL
+    include_ollama: bool = False
+    caps: TokenAndRateCaps = field(default_factory=TokenAndRateCaps)
+
+
+def load_config(
+    *,
+    dotenv_path: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
+    root_model: str | None = None,
+    groq_model: str | None = None,
+    openrouter_model: str | None = None,
+    ollama_model: str | None = None,
+    ollama_base_url: str | None = None,
+    include_ollama: bool | None = None,
+    caps: TokenAndRateCaps | None = None,
+) -> Sub0Config:
+    """Load environment variables via python-dotenv and return a validated Sub0Config."""
+    if env is None:
+        load_dotenv(dotenv_path=dotenv_path)
+    source_env = os.environ if env is None else env
+    enforce_no_vertexai(source_env)
+
+    active_caps = caps or TokenAndRateCaps()
+    resolved_root = validate_model(
+        root_model or source_env.get("GEMINI_ORCHESTRATOR_MODEL") or DEFAULT_ROOT_MODEL,
+        env=source_env,
+    )
+    resolved_groq = validate_model(
+        groq_model or source_env.get("GROQ_MODEL") or DEFAULT_GROQ_MODEL,
+        env=source_env,
+    )
+    resolved_openrouter = validate_model(
+        openrouter_model
+        or source_env.get("OPENROUTER_MODEL")
+        or DEFAULT_OPENROUTER_MODEL,
+        env=source_env,
+    )
+
+    raw_ollama = ollama_model or source_env.get("OLLAMA_MODEL")
+    should_include_ollama = (
+        include_ollama if include_ollama is not None else bool(raw_ollama)
+    )
+    resolved_ollama_url = validate_ollama_base_url(
+        ollama_base_url or source_env.get("OLLAMA_BASE_URL") or DEFAULT_OLLAMA_BASE_URL
+    )
+    resolved_ollama: str | None = None
+    if should_include_ollama:
+        resolved_ollama = validate_model(
+            normalize_ollama_model(raw_ollama or DEFAULT_OLLAMA_MODEL),
+            ollama_base_url=resolved_ollama_url,
+            env=source_env,
+        )
+
+    return Sub0Config(
+        root_model=resolved_root,
+        groq_model=resolved_groq,
+        openrouter_model=resolved_openrouter,
+        ollama_model=resolved_ollama,
+        ollama_base_url=resolved_ollama_url,
+        include_ollama=should_include_ollama,
+        caps=active_caps,
+    )
