@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import time
@@ -56,7 +57,15 @@ FREE_GROQ_MODELS: frozenset[str] = frozenset(
     }
 )
 
+FREE_LOCAL_QWEN4_MODELS: frozenset[str] = frozenset({"openai/qwen4-7900xtx"})
+
 ALLOWED_OLLAMA_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
+
+_RFC1918_NETWORKS: tuple[ipaddress.IPv4Network, ...] = (
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+)
 
 PAID_MODEL_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"gemini-4-neon", re.IGNORECASE),
@@ -72,6 +81,8 @@ DEFAULT_GROQ_MODEL = "groq/openai/gpt-oss-20b"
 DEFAULT_OPENROUTER_MODEL = "openrouter/openrouter/free"
 DEFAULT_OLLAMA_MODEL = "ollama_chat/gpt-oss:20b"
 DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434"
+DEFAULT_QWEN4_MODEL = "openai/qwen4-7900xtx"
+DEFAULT_QWEN4_API_BASE = "http://127.0.0.1:8080/v1"
 
 
 @dataclass(frozen=True)
@@ -150,6 +161,41 @@ def enforce_no_vertexai(env: Mapping[str, str] | None = None) -> None:
         os.environ["GOOGLE_GENAI_USE_VERTEXAI"] = "FALSE"
 
 
+def _is_loopback_or_rfc1918(host: str) -> bool:
+    if not host:
+        return False
+    if host in ALLOWED_OLLAMA_HOSTS:
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if ip.is_loopback:
+        return True
+    return isinstance(ip, ipaddress.IPv4Address) and any(
+        ip in network for network in _RFC1918_NETWORKS
+    )
+
+
+def validate_local_qwen4_endpoint(
+    api_base: str | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Ensure QWEN4_API_BASE uses http(s) on loopback or a private RFC1918 LAN IP."""
+    source = os.environ if env is None else env
+    raw = source.get("QWEN4_API_BASE") if api_base is None else api_base
+    candidate = (DEFAULT_QWEN4_API_BASE if raw is None else raw).strip()
+    parsed = urlparse(candidate)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in {"http", "https"} or not _is_loopback_or_rfc1918(host):
+        raise UntrustedProviderError(
+            f"Qwen4 API base URL '{candidate}' is blocked; must use http(s) on "
+            "localhost, 127.0.0.1, ::1, or a private RFC1918 LAN IP."
+        )
+    return candidate
+
+
 def validate_ollama_base_url(base_url: str | None) -> str:
     """Ensure Ollama base URL points strictly to localhost, 127.0.0.1, or ::1."""
     candidate = (base_url or DEFAULT_OLLAMA_BASE_URL).strip()
@@ -182,6 +228,7 @@ def validate_model(
     model: str,
     *,
     ollama_base_url: str | None = None,
+    qwen4_api_base: str | None = None,
     env: Mapping[str, str] | None = None,
 ) -> str:
     """Fail-closed validation for ADK and LiteLLM model identifiers."""
@@ -212,6 +259,10 @@ def validate_model(
         validate_ollama_base_url(ollama_base_url)
         return clean
 
+    if clean in FREE_LOCAL_QWEN4_MODELS:
+        validate_local_qwen4_endpoint(qwen4_api_base, env=env)
+        return clean
+
     gemini_name = clean
     if clean.startswith("gemini/"):
         gemini_name = clean.removeprefix("gemini/")
@@ -236,6 +287,9 @@ class Sub0Config:
     ollama_model: str | None = None
     ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL
     include_ollama: bool = False
+    qwen4_model: str | None = None
+    qwen4_api_base: str = DEFAULT_QWEN4_API_BASE
+    include_qwen4: bool = False
     caps: TokenAndRateCaps = field(default_factory=TokenAndRateCaps)
 
 
@@ -249,6 +303,9 @@ def load_config(
     ollama_model: str | None = None,
     ollama_base_url: str | None = None,
     include_ollama: bool | None = None,
+    qwen4_model: str | None = None,
+    qwen4_api_base: str | None = None,
+    include_qwen4: bool | None = None,
     caps: TokenAndRateCaps | None = None,
 ) -> Sub0Config:
     """Load environment variables via python-dotenv and return a validated Sub0Config."""
@@ -288,6 +345,23 @@ def load_config(
             env=source_env,
         )
 
+    raw_qwen4_model = qwen4_model or source_env.get("QWEN4_MODEL")
+    raw_qwen4_base = (
+        qwen4_api_base if qwen4_api_base is not None else source_env.get("QWEN4_API_BASE")
+    )
+    has_qwen4_env = bool(
+        raw_qwen4_model or raw_qwen4_base or source_env.get("QWEN4_API_KEY")
+    )
+    should_include_qwen4 = include_qwen4 if include_qwen4 is not None else has_qwen4_env
+    resolved_qwen4_base = validate_local_qwen4_endpoint(raw_qwen4_base, env=source_env)
+    resolved_qwen4_model: str | None = None
+    if should_include_qwen4:
+        resolved_qwen4_model = validate_model(
+            raw_qwen4_model or DEFAULT_QWEN4_MODEL,
+            qwen4_api_base=resolved_qwen4_base,
+            env=source_env,
+        )
+
     return Sub0Config(
         root_model=resolved_root,
         groq_model=resolved_groq,
@@ -295,5 +369,8 @@ def load_config(
         ollama_model=resolved_ollama,
         ollama_base_url=resolved_ollama_url,
         include_ollama=should_include_ollama,
+        qwen4_model=resolved_qwen4_model,
+        qwen4_api_base=resolved_qwen4_base,
+        include_qwen4=should_include_qwen4,
         caps=active_caps,
     )

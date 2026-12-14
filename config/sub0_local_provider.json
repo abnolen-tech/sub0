@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.0",
+  "provider_id": "qwen4-7900xtx",
+  "name": "Qwen4-35B-A3B Local Vulkan Server (RX 7900 XTX)",
+  "provider_type": "openai-compatible",
+  "litellm_model": "openai/qwen4-7900xtx",
+  "model_alias": "qwen4-7900xtx",
+  "api_base": "http://127.0.0.1:8080/v1",
+  "api_key_env": "QWEN4_API_KEY",
+  "no_proxy": [
+    "127.0.0.1",
+    "localhost"
+  ],
+  "context_window": 32768,
+  "timeout_seconds": 120.0,
+  "cost_per_1m_tokens_usd": 0.0,
+  "failover": []
+}

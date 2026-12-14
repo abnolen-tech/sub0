@@ -11,18 +11,30 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from google.adk.runners import InMemoryRunner
+from google.genai import errors as genai_errors
 from google.genai import types
 
-from sub0.agent import VALID_TASKS, build_agent_tree, describe_agent_tree
+from sub0.agent import (
+    VALID_TASKS,
+    build_agent_tree,
+    build_local_qwen4_agent,
+    describe_agent_tree,
+    is_qwen4_reachable,
+    qwen4_health_url,
+)
 from sub0.config import (
+    DEFAULT_QWEN4_MODEL,
     PaidModelBlockedError,
     RateLimiter,
     RateLimitExceededError,
+    Sub0Config,
     TokenAndRateCaps,
+    enforce_no_vertexai,
     load_config,
+    validate_local_qwen4_endpoint,
 )
 from sub0.io_guard import UnsafeFileAccessError, load_safe_text_file
-from sub0.retry import retry_async
+from sub0.retry import _iter_exception_chain, retry_async
 from sub0.telemetry import format_stats_table, record_run
 
 
@@ -64,6 +76,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Include the local loopback Ollama worker even if OLLAMA_MODEL is unset.",
     )
+    parser.add_argument(
+        "--include-qwen4",
+        action="store_true",
+        help="Include the local Qwen4-35B-A3B worker even if QWEN4_* env vars are unset.",
+    )
+    parser.add_argument(
+        "--local",
+        action="store_true",
+        help="Route prompt directly to local qwen4_local_worker without calling Gemini cloud.",
+    )
     parser.add_argument("--root-model", default=None, help="Override root Gemini model.")
     parser.add_argument("--groq-model", default=None, help="Override Groq LiteLlm model.")
     parser.add_argument(
@@ -72,6 +94,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Override OpenRouter ':free' model.",
     )
     parser.add_argument("--ollama-model", default=None, help="Override local Ollama model.")
+    parser.add_argument("--qwen4-model", default=None, help="Override local Qwen4 model.")
     return parser.parse_args(argv)
 
 
@@ -108,6 +131,73 @@ def _compose_prompt(prompt: str | None, file_path: str | None, file_text: str | 
     return f"Analyze the following file:\n\n{header}"
 
 
+def _is_cloud_transient_fallback_error(exc: BaseException) -> bool:
+    """Return True if exc chain contains a Gemini API/ServerError with code 503 or 429."""
+    for current in _iter_exception_chain(exc):
+        if isinstance(current, (genai_errors.ServerError, genai_errors.APIError)):
+            code = getattr(current, "code", None)
+            if code in {429, 503}:
+                return True
+    return False
+
+
+def _run_local_qwen4(
+    composed_prompt: str,
+    config: Sub0Config,
+    *,
+    task: str,
+    mode: str,
+    telemetry_path: Path | None,
+) -> int:
+    """Validate local Qwen4 endpoint, check /health, and run qwen4_local_worker."""
+    enforce_no_vertexai()
+    validated_base = validate_local_qwen4_endpoint(config.qwen4_api_base)
+    health_url = qwen4_health_url(validated_base)
+    local_model = config.qwen4_model or DEFAULT_QWEN4_MODEL
+
+    if not is_qwen4_reachable(validated_base, timeout=2.0):
+        record_run(
+            model=local_model,
+            mode=mode,
+            task=task,
+            status="error",
+            zero_cost_verified=True,
+            telemetry_path=telemetry_path,
+        )
+        print(
+            f"[LOCAL_UNAVAILABLE] Local Qwen4 server is unreachable at {health_url}. "
+            "Start the Qwen4-HomeServer-7900XTX scheduled task "
+            "(or run scripts/start-qwen4-server.ps1) and retry.",
+            file=sys.stderr,
+        )
+        return 1
+
+    local_agent = build_local_qwen4_agent(config)
+    try:
+        output = asyncio.run(_run_live(composed_prompt, local_agent))
+    except Exception:
+        record_run(
+            model=local_model,
+            mode=mode,
+            task=task,
+            status="error",
+            zero_cost_verified=True,
+            telemetry_path=telemetry_path,
+        )
+        raise
+
+    record_run(
+        model=local_model,
+        mode=mode,
+        task=task,
+        status="ok",
+        zero_cost_verified=True,
+        telemetry_path=telemetry_path,
+    )
+    print(output)
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -136,12 +226,14 @@ def main(
             openrouter_model=args.openrouter_model,
             ollama_model=args.ollama_model,
             include_ollama=True if args.include_ollama else None,
+            qwen4_model=args.qwen4_model,
+            include_qwen4=True if (args.include_qwen4 or args.local) else None,
             caps=caps,
         )
         root_agent = build_agent_tree(
             config,
             task=args.task,
-            check_ollama=not args.dry_run,
+            check_ollama=not (args.dry_run or args.local),
         )
     except PaidModelBlockedError as exc:
         print(f"[BLOCKED] {exc}", file=sys.stderr)
@@ -170,10 +262,24 @@ def main(
         )
         return 1
 
+    if args.local:
+        try:
+            return _run_local_qwen4(
+                composed_prompt,
+                config,
+                task=args.task,
+                mode="local",
+                telemetry_path=telemetry_path,
+            )
+        except PaidModelBlockedError as exc:
+            print(f"[BLOCKED] {exc}", file=sys.stderr)
+            return 2
+
     if not (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
         print(
             "Missing GEMINI_API_KEY (or GOOGLE_API_KEY). "
-            "Use --dry-run for zero-key validation or add a free Google AI Studio key to .env.",
+            "Use --dry-run for zero-key validation, pass --local for local Qwen4, "
+            "or add a free Google AI Studio key to .env.",
             file=sys.stderr,
         )
         return 1
@@ -193,7 +299,23 @@ def main(
         )
         print(f"[RATE_LIMIT] {exc}", file=sys.stderr)
         return 3
-    except Exception:
+    except Exception as exc:
+        if _is_cloud_transient_fallback_error(exc):
+            print(
+                "[FALLBACK] Gemini cloud returned 503/429; routing task locally to qwen4-7900xtx...",
+                file=sys.stderr,
+            )
+            try:
+                return _run_local_qwen4(
+                    composed_prompt,
+                    config,
+                    task=args.task,
+                    mode="fallback",
+                    telemetry_path=telemetry_path,
+                )
+            except PaidModelBlockedError as blocked_exc:
+                print(f"[BLOCKED] {blocked_exc}", file=sys.stderr)
+                return 2
         record_run(
             model=config.root_model,
             mode="live",
