@@ -35,18 +35,29 @@ _TRANSIENT_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 
 def _iter_exception_chain(exc: BaseException):
+    """Yield exc, its __cause__/__context__ chain, and any nested ExceptionGroup children."""
     seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
+    stack: list[BaseException] = [exc]
+    while stack:
+        current = stack.pop()
+        if id(current) in seen:
+            continue
         seen.add(id(current))
         yield current
-        current = current.__cause__ or current.__context__
+        if isinstance(current, BaseExceptionGroup):
+            for child in reversed(current.exceptions):
+                if id(child) not in seen:
+                    stack.append(child)
+        if current.__context__ is not None and id(current.__context__) not in seen:
+            stack.append(current.__context__)
+        if current.__cause__ is not None and id(current.__cause__) not in seen:
+            stack.append(current.__cause__)
 
 
 def _extract_status_code(exc: BaseException) -> int | None:
     for attr in ("status_code", "code", "status"):
         value = getattr(exc, attr, None)
-        if isinstance(value, int):
+        if isinstance(value, int) and not isinstance(value, bool):
             return value
     return None
 
