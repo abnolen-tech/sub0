@@ -32,33 +32,45 @@ flowchart TD
 
 | Guardrail | Enforcement | Module |
 | :--- | :--- | :--- |
-| **Fail-Closed `$0.00` Allowlist** | Only verified free-tier models (`gemini-4-hydrogen`, `groq/openai/gpt-oss-20b`, `openrouter/openrouter/free` / `:free`, `ollama_chat/gpt-oss:20b`); paid slugs raise `PaidModelBlockedError` | `src/sub0/config.py` |
+| **Fail-Closed `$0.00` Allowlist** | Only verified free-tier and local models (`gemini-4-hydrogen`, `openai/qwen4-7900xtx`, `groq/openai/gpt-oss-20b`, `openrouter/openrouter/free` / `:free`, `ollama_chat/gpt-oss:20b`); paid slugs raise `PaidModelBlockedError` | `src/sub0/config.py` |
 | **No Vertex AI Billing** | Enforces `GOOGLE_GENAI_USE_VERTEXAI=FALSE` before any agent or model is constructed | `src/sub0/config.py` |
-| **Loopback-Only Local LLM** | Restricts Ollama base URL to `localhost`, `127.0.0.1`, or `::1` and auto-bypasses `NO_PROXY` | `src/sub0/config.py`, `src/sub0/agent.py` |
-| **Token & Rate Caps** | Hard caps of `8,192` input / `4,096` output tokens and `15 RPM` / `250 RPD` via sliding-window `RateLimiter` | `src/sub0/config.py` |
-| **Transient Retry & Fail-Fast** | Bounded exponential backoff with jitter on HTTP `429` and `503`/`UNAVAILABLE`; fails fast on `400`/`401`/`403`/`404`, `PaidModelBlockedError`, and `RateLimitExceededError` | `src/sub0/retry.py` |
-| **Safe Read-Only I/O Guard** | `16,000`-character cap; blocks `.env`, `.env.*`, `*.key`, `*.pem`, secret/credential filenames, and path traversal | `src/sub0/io_guard.py` |
-| **Secret-Free Telemetry** | Logs `timestamp`, `provider`, `model`, `mode`, `task`, `status`, and `zero_cost_verified` to git-ignored `.sub0/runs.jsonl` | `src/sub0/telemetry.py` |
+| **Loopback / RFC1918 Local LLMs** | Restricts Ollama to loopback (`localhost`, `127.0.0.1`, `::1`) and `qwen4-7900xtx` to loopback/RFC1918 with `trust_env=False` health probes and `NO_PROXY` auto-bypass | `src/sub0/config.py`, `src/sub0/agent.py` |
+| **Persistent Token & Rate Caps** | Hard caps of `8,192` input / `4,096` output tokens and `15 RPM` / `250 RPD` hydrated from live cloud entries in `.sub0/runs.jsonl` | `src/sub0/config.py`, `src/sub0/telemetry.py` |
+| **Transient Retry & Multi-Tier Fallback** | Bounded exponential backoff on `429`/`503` + `num_retries=1` on cloud workers; falls back `Gemini -> qwen4-7900xtx -> ollama -> groq` (strict local-only when `--private` or auto-privacy triggers) | `src/sub0/retry.py`, `src/sub0/cli.py` |
+| **Safe Read-Only I/O & Git Diff Guard** | `16,000`-character cap; blocks `.env`, `*.key`, `*.pem`, secret filenames, and path traversal on both `--file` and `--git-diff` (`git diff --staged`) | `src/sub0/io_guard.py` |
+| **Privacy Scanner & Injection Fence** | Auto-detects API keys, private keys, emails, and RFC1918 IPs (zero-egress local routing, secret-free notices) and wraps untrusted file/diff text in `<untrusted_data>` tags | `src/sub0/privacy.py` |
+| **Deterministic Output Verification** | Checks fenced Python (`ast.parse`), JSON (`json.loads`), and PowerShell (destructive-cmdlet blocklist) blocks via `--verify` | `src/sub0/verify.py` |
+| **Secret-Free Telemetry & Benchmarking** | Logs `timestamp`, `provider` (including `local-qwen4`), `model`, `mode`, `task`, `status`, `latency_ms`, `workers_used`, `fallback_reason`, and `zero_cost_verified` to `.sub0/runs.jsonl`; tournament results saved to `.sub0/bench_latest.json` | `src/sub0/telemetry.py`, `src/sub0/bench.py` |
 
 ## Windows PowerShell Quickstart
 
 ```powershell
 # 1. Validate config and print ADK agent tree (zero network calls, zero API keys)
 .\.venv\Scripts\sub0.exe --dry-run
+.\.venv\Scripts\sub0.exe --dry-run --tool-mode
 
-# 2. Run a code review on the sample buggy script
-.\.venv\Scripts\sub0.exe --file examples/sample_buggy.py --task code-review
+# 2. Direct local Qwen4 or strict zero-egress private review (with injection fence + --verify)
+.\.venv\Scripts\sub0.exe --local "Write a fast binary search in Python"
+.\.venv\Scripts\sub0.exe --file examples/sample_buggy.py --task code-review --private --verify
 
-# 3. Compare providers/models in the sample CSV
+# 3. Pre-commit staged diff review (read-only, secret files blocked)
+.\.venv\Scripts\sub0.exe --git-diff --private --trace
+
+# 4. Compare providers/models in the sample CSV
 .\.venv\Scripts\sub0.exe --file examples/sample_comparison.csv --task csv-compare
 
-# 4. View local run telemetry summary
+# 5. Benchmark tournament & telemetry stats
+.\.venv\Scripts\sub0.exe --bench --dry-run
 .\.venv\Scripts\sub0.exe --stats
+
+# 6. Start the zero-dependency stdio MCP server (sub0_status, sub0_verify_output, sub0_local_review, sub0_run)
+.\.venv\Scripts\python.exe -m sub0.mcp_server
+# (or: .\.venv\Scripts\sub0.exe --mcp)
 ```
 
 ## Verified Test Output
 
 ```text
-.\.venv\Scripts\python.exe -m pytest -v
-============================= 38 passed in 1.84s ==============================
+.\.venv\Scripts\python.exe -m pytest -q
+84 passed
 ```

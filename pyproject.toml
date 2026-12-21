@@ -20,6 +20,7 @@ dev = [
 
 [project.scripts]
 sub0 = "sub0.cli:main"
+sub0-mcp = "sub0.mcp_server:main"
 
 [build-system]
 requires = ["hatchling"]

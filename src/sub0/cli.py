@@ -7,9 +7,13 @@ import asyncio
 import json
 import os
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
+from google.adk.agents import BaseAgent
+from google.adk.agents.context_cache_config import ContextCacheConfig
+from google.adk.apps import App
 from google.adk.runners import InMemoryRunner
 from google.genai import errors as genai_errors
 from google.genai import types
@@ -17,11 +21,21 @@ from google.genai import types
 from sub0.agent import (
     VALID_TASKS,
     build_agent_tree,
+    build_groq_fallback_agent,
+    build_local_ollama_agent,
     build_local_qwen4_agent,
     describe_agent_tree,
+    is_ollama_reachable,
     is_qwen4_reachable,
     qwen4_health_url,
 )
+from sub0.bench import run_benchmark
+from sub0.compress import (
+    MAX_COMPRESS_INPUT_CHARS,
+    LocalCompressorUnavailableError,
+    compress_with_local_qwen4,
+)
+from sub0.council import CouncilPrivacyError, CouncilQuorumError, run_council
 from sub0.config import (
     DEFAULT_QWEN4_MODEL,
     PaidModelBlockedError,
@@ -33,9 +47,15 @@ from sub0.config import (
     load_config,
     validate_local_qwen4_endpoint,
 )
-from sub0.io_guard import UnsafeFileAccessError, load_safe_text_file
+from sub0.io_guard import UnsafeFileAccessError, load_git_staged_diff, load_safe_text_file
+from sub0.privacy import scan_sensitivity, wrap_untrusted_data
 from sub0.retry import _iter_exception_chain, retry_async
-from sub0.telemetry import format_stats_table, record_run
+from sub0.telemetry import (
+    format_stats_table,
+    load_recent_cloud_timestamps,
+    record_run,
+)
+from sub0.verify import verify_output_text
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -86,6 +106,56 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Route prompt directly to local qwen4_local_worker without calling Gemini cloud.",
     )
+    parser.add_argument(
+        "--private",
+        action="store_true",
+        help="Strict zero-egress mode: block all cloud calls and route only to local workers.",
+    )
+    parser.add_argument(
+        "--git-diff",
+        action="store_true",
+        help="Read `git diff --staged` safely (secrets blocked, 16k char cap) for review.",
+    )
+    parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="Run deterministic syntax (Python/JSON) and safety (PowerShell) checks on output.",
+    )
+    parser.add_argument(
+        "--trace",
+        action="store_true",
+        help="Stream timestamped agent/tool transfer events to stderr during execution.",
+    )
+    parser.add_argument(
+        "--tool-mode",
+        action="store_true",
+        help="Wrap all workers as ADK AgentTools instead of transfer_to_agent sub-agents.",
+    )
+    parser.add_argument(
+        "--bench",
+        action="store_true",
+        help="Run the $0.00 worker benchmark tournament (supports --dry-run and --private).",
+    )
+    parser.add_argument(
+        "--compress",
+        action="store_true",
+        help="Redact and compress up to 64k chars locally on Qwen4 into a <=2k-token brief.",
+    )
+    parser.add_argument(
+        "--then-cloud",
+        action="store_true",
+        help="With --compress, pass only the redacted local brief to Gemini free tier.",
+    )
+    parser.add_argument(
+        "--council",
+        action="store_true",
+        help="Fan out to 3 free/local models in parallel and highlight disagreements (quorum >= 2).",
+    )
+    parser.add_argument(
+        "--mcp",
+        action="store_true",
+        help="Start the zero-dependency stdio JSON-RPC 2.0 MCP server (sub0-mcp).",
+    )
     parser.add_argument("--root-model", default=None, help="Override root Gemini model.")
     parser.add_argument("--groq-model", default=None, help="Override Groq LiteLlm model.")
     parser.add_argument(
@@ -98,37 +168,109 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-async def _run_live(prompt: str, root_agent: object) -> str:
-    runner = InMemoryRunner(agent=root_agent, app_name="sub0")  # type: ignore[arg-type]
+def _build_runner(root_agent: object, *, app_name: str = "sub0") -> InMemoryRunner:
+    """Wrap real ADK agents in App with ContextCacheConfig to silence transfer warnings."""
+    if isinstance(root_agent, BaseAgent):
+        app = App(
+            name=app_name,
+            root_agent=root_agent,
+            context_cache_config=ContextCacheConfig(
+                min_tokens=4096,
+                ttl_seconds=600,
+                cache_intervals=10,
+            ),
+        )
+        return InMemoryRunner(app=app)
+    return InMemoryRunner(agent=root_agent, app_name=app_name)  # type: ignore[arg-type]
+
+
+async def _run_live_events(
+    prompt: str,
+    root_agent: object,
+    *,
+    trace: bool = False,
+) -> tuple[str, list[str]]:
+    t0 = time.monotonic()
+    runner = _build_runner(root_agent, app_name="sub0")
     session = await runner.session_service.create_session(
         app_name="sub0",
         user_id="local-user",
     )
     content = types.Content(role="user", parts=[types.Part.from_text(text=prompt)])
-    chunks: list[str] = []
+    turns: list[tuple[str, str]] = []
+    workers_seen: list[str] = []
+
     async for event in runner.run_async(
         user_id="local-user",
         session_id=session.id,
         new_message=content,
     ):
-        if event.content and event.content.parts:
-            for part in event.content.parts:
-                if getattr(part, "text", None):
-                    chunks.append(part.text)
-    return "".join(chunks)
+        author = str(getattr(event, "author", "") or "agent")
+        if author not in workers_seen:
+            workers_seen.append(author)
+
+        parts = event.content.parts if (event.content and event.content.parts) else ()
+        text_fragments: list[str] = []
+        has_tool_event = False
+        trace_labels: list[str] = []
+
+        for part in parts:
+            fc = getattr(part, "function_call", None)
+            fr = getattr(part, "function_response", None)
+            txt = getattr(part, "text", None)
+            if fc is not None:
+                has_tool_event = True
+                trace_labels.append(f"FC:{getattr(fc, 'name', '?')}")
+            elif fr is not None:
+                has_tool_event = True
+                trace_labels.append(f"FR:{getattr(fr, 'name', '?')}")
+            elif txt:
+                text_fragments.append(txt)
+                trace_labels.append(f"TXT({len(txt)}c)")
+
+        if trace and trace_labels:
+            elapsed = time.monotonic() - t0
+            print(f"[trace +{elapsed:.1f}s] {author}: {', '.join(trace_labels)}", file=sys.stderr)
+
+        if has_tool_event:
+            turns.append((author, ""))
+        if text_fragments:
+            combined = "".join(text_fragments)
+            if turns and turns[-1][0] == author:
+                prev_author, prev_text = turns[-1]
+                turns[-1] = (prev_author, prev_text + combined)
+            else:
+                turns.append((author, combined))
+
+    # Return only the final non-empty author turn so intermediate worker chatter stays off stdout.
+    for _author, text in reversed(turns):
+        if text.strip():
+            return text, workers_seen
+    return "", workers_seen
 
 
-def _compose_prompt(prompt: str | None, file_path: str | None, file_text: str | None, task: str) -> str:
+async def _run_live(prompt: str, root_agent: object) -> str:
+    text, _workers = await _run_live_events(prompt, root_agent, trace=False)
+    return text
+
+
+def _compose_prompt(
+    prompt: str | None,
+    file_path: str | None,
+    file_text: str | None,
+    task: str,
+) -> str:
     if file_text is None:
         return prompt or ""
-    header = f"Task: {task}\nFile: {file_path}\n\n```\n{file_text}\n```"
+    fenced = wrap_untrusted_data(file_path or "file", file_text)
+    header = f"Task: {task}\nFile: {file_path}\n\n{fenced}"
     if prompt:
         return f"{prompt}\n\n{header}"
     if task == "code-review":
-        return f"Perform a thorough code review of this file, listing each bug and how to fix it.\n\n{header}"
+        return f"Perform a thorough code review of this content, listing each bug and how to fix it.\n\n{header}"
     if task == "csv-compare":
         return f"Compare and summarize the rows, trade-offs, and key takeaways in this CSV.\n\n{header}"
-    return f"Analyze the following file:\n\n{header}"
+    return f"Analyze the following content:\n\n{header}"
 
 
 def _is_cloud_transient_fallback_error(exc: BaseException) -> bool:
@@ -141,6 +283,52 @@ def _is_cloud_transient_fallback_error(exc: BaseException) -> bool:
     return False
 
 
+def _finalize_output(
+    output: str,
+    *,
+    model: str,
+    mode: str,
+    task: str,
+    latency_ms: int,
+    input_chars: int,
+    verify: bool,
+    telemetry_path: Path | None,
+    workers_used: tuple[str, ...] = (),
+    fallback_reason: str | None = None,
+) -> int:
+    record_run(
+        model=model,
+        mode=mode,
+        task=task,
+        status="ok",
+        zero_cost_verified=True,
+        telemetry_path=telemetry_path,
+        latency_ms=latency_ms,
+        workers_used=workers_used,
+        fallback_reason=fallback_reason,
+        estimated_input_chars=input_chars,
+        estimated_output_chars=len(output),
+    )
+    print(output)
+    if verify:
+        report = verify_output_text(output)
+        print(report.format_summary(), file=sys.stderr)
+        if not report.passed:
+            return 4
+    return 0
+
+
+def _invoke_agent(
+    prompt: str,
+    agent: object,
+    *,
+    trace: bool,
+) -> tuple[str, list[str]]:
+    if trace:
+        return asyncio.run(_run_live_events(prompt, agent, trace=True))
+    return asyncio.run(_run_live(prompt, agent)), []
+
+
 def _run_local_qwen4(
     composed_prompt: str,
     config: Sub0Config,
@@ -148,6 +336,9 @@ def _run_local_qwen4(
     task: str,
     mode: str,
     telemetry_path: Path | None,
+    trace: bool = False,
+    verify: bool = False,
+    fallback_reason: str | None = None,
 ) -> int:
     """Validate local Qwen4 endpoint, check /health, and run qwen4_local_worker."""
     enforce_no_vertexai()
@@ -163,6 +354,7 @@ def _run_local_qwen4(
             status="error",
             zero_cost_verified=True,
             telemetry_path=telemetry_path,
+            fallback_reason=fallback_reason,
         )
         print(
             f"[LOCAL_UNAVAILABLE] Local Qwen4 server is unreachable at {health_url}. "
@@ -173,8 +365,9 @@ def _run_local_qwen4(
         return 1
 
     local_agent = build_local_qwen4_agent(config)
+    t0 = time.monotonic()
     try:
-        output = asyncio.run(_run_live(composed_prompt, local_agent))
+        output, workers_used = _invoke_agent(composed_prompt, local_agent, trace=trace)
     except Exception:
         record_run(
             model=local_model,
@@ -183,19 +376,161 @@ def _run_local_qwen4(
             status="error",
             zero_cost_verified=True,
             telemetry_path=telemetry_path,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            fallback_reason=fallback_reason,
         )
         raise
 
-    record_run(
+    return _finalize_output(
+        output,
         model=local_model,
         mode=mode,
         task=task,
-        status="ok",
+        latency_ms=int((time.monotonic() - t0) * 1000),
+        input_chars=len(composed_prompt),
+        verify=verify,
+        telemetry_path=telemetry_path,
+        workers_used=tuple(workers_used),
+        fallback_reason=fallback_reason,
+    )
+
+
+def format_latency_sparkline(
+    latencies_ms: list[float],
+    *,
+    local_count: int,
+    fallback_count: int,
+    ascii_only: bool = True,
+) -> str:
+    """Render compact CLI latency sparkline and local-vs-fallback ratio (IDEA-067)."""
+    bars = "._-=+*#%" if ascii_only else "▁▂▃▄▅▆▇█"
+    if not latencies_ms:
+        spark = "-"
+    else:
+        lo = min(latencies_ms)
+        hi = max(latencies_ms)
+        span = max(1e-9, hi - lo)
+        spark = "".join(
+            bars[min(len(bars) - 1, int(((val - lo) / span) * (len(bars) - 1)))]
+            for val in latencies_ms
+        )
+    total = max(1, int(local_count) + int(fallback_count))
+    pct_local = int(round((int(local_count) / total) * 100))
+    return f"[SUB0 $0.00] {spark} | local={local_count} fallback={fallback_count} ({pct_local}% local)"
+
+
+def _run_fallback_chain(
+    composed_prompt: str,
+    config: Sub0Config,
+    *,
+    task: str,
+    mode: str,
+    allow_cloud_groq: bool,
+    telemetry_path: Path | None,
+    trace: bool = False,
+    verify: bool = False,
+    fallback_reason: str | None = None,
+) -> int:
+    """Route strictly through qwen4 -> ollama (-> groq only when allow_cloud_groq=True)."""
+    enforce_no_vertexai()
+    validated_base = validate_local_qwen4_endpoint(config.qwen4_api_base)
+    if is_qwen4_reachable(validated_base, timeout=2.0):
+        return _run_local_qwen4(
+            composed_prompt,
+            config,
+            task=task,
+            mode=mode,
+            telemetry_path=telemetry_path,
+            trace=trace,
+            verify=verify,
+            fallback_reason=fallback_reason,
+        )
+
+    if config.include_ollama and is_ollama_reachable(config.ollama_base_url):
+        print(
+            "[FALLBACK] qwen4-7900xtx unreachable; routing task locally to ollama_local_worker...",
+            file=sys.stderr,
+        )
+        ollama_agent = build_local_ollama_agent(config)
+        ollama_model = config.ollama_model or "ollama_chat/gpt-oss:20b"
+        t0 = time.monotonic()
+        try:
+            output, workers_used = _invoke_agent(composed_prompt, ollama_agent, trace=trace)
+        except Exception:
+            record_run(
+                model=ollama_model,
+                mode=mode,
+                task=task,
+                status="error",
+                zero_cost_verified=True,
+                telemetry_path=telemetry_path,
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                fallback_reason=fallback_reason,
+            )
+            raise
+        return _finalize_output(
+            output,
+            model=ollama_model,
+            mode=mode,
+            task=task,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            input_chars=len(composed_prompt),
+            verify=verify,
+            telemetry_path=telemetry_path,
+            workers_used=tuple(workers_used),
+            fallback_reason=fallback_reason,
+        )
+
+    if allow_cloud_groq and os.environ.get("GROQ_API_KEY"):
+        print(
+            "[FALLBACK] Local workers unreachable; routing task to groq_fast_worker...",
+            file=sys.stderr,
+        )
+        groq_agent = build_groq_fallback_agent(config)
+        t0 = time.monotonic()
+        try:
+            output, workers_used = _invoke_agent(composed_prompt, groq_agent, trace=trace)
+        except Exception:
+            record_run(
+                model=config.groq_model,
+                mode=mode,
+                task=task,
+                status="error",
+                zero_cost_verified=True,
+                telemetry_path=telemetry_path,
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                fallback_reason=fallback_reason,
+            )
+            raise
+        return _finalize_output(
+            output,
+            model=config.groq_model,
+            mode=mode,
+            task=task,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            input_chars=len(composed_prompt),
+            verify=verify,
+            telemetry_path=telemetry_path,
+            workers_used=tuple(workers_used),
+            fallback_reason=fallback_reason,
+        )
+
+    health_url = qwen4_health_url(validated_base)
+    record_run(
+        model=config.qwen4_model or DEFAULT_QWEN4_MODEL,
+        mode=mode,
+        task=task,
+        status="error",
         zero_cost_verified=True,
         telemetry_path=telemetry_path,
+        fallback_reason=fallback_reason,
     )
-    print(output)
-    return 0
+    print(
+        f"[LOCAL_UNAVAILABLE] No local worker reachable (checked {health_url} and "
+        f"{config.ollama_base_url}). Start Qwen4-HomeServer-7900XTX or Ollama and retry.",
+        file=sys.stderr,
+    )
+    return 1
 
 
 def main(
@@ -205,17 +540,41 @@ def main(
 ) -> int:
     """Run the Sub0 CLI."""
     args = parse_args(argv)
+    if args.mcp:
+        from sub0.mcp_server import main as mcp_main
+
+        return mcp_main()
     if args.stats:
         print(format_stats_table(telemetry_path=telemetry_path))
         return 0
 
-    file_text: str | None = None
+    if args.file is not None and args.git_diff:
+        print("Pass either --file or --git-diff, not both.", file=sys.stderr)
+        return 1
+
+    input_label: str | None = None
+    input_text: str | None = None
+    active_task = args.task
     if args.file is not None:
         try:
-            file_text = load_safe_text_file(args.file)
+            max_chars = MAX_COMPRESS_INPUT_CHARS if args.compress else 16_000
+            input_text = load_safe_text_file(args.file, max_chars=max_chars)
+            input_label = args.file
         except UnsafeFileAccessError as exc:
             print(f"[IO_BLOCKED] {exc}", file=sys.stderr)
             return 2
+    elif args.git_diff:
+        try:
+            input_text = load_git_staged_diff()
+            input_label = "git diff --staged"
+        except UnsafeFileAccessError as exc:
+            print(f"[IO_BLOCKED] {exc}", file=sys.stderr)
+            return 2
+        if not input_text.strip():
+            print("[GIT_DIFF] No staged changes found.", file=sys.stderr)
+            return 0
+        if active_task == "general":
+            active_task = "code-review"
 
     caps = TokenAndRateCaps()
 
@@ -225,15 +584,90 @@ def main(
             groq_model=args.groq_model,
             openrouter_model=args.openrouter_model,
             ollama_model=args.ollama_model,
-            include_ollama=True if args.include_ollama else None,
+            include_ollama=True if (args.include_ollama or args.private) else None,
             qwen4_model=args.qwen4_model,
-            include_qwen4=True if (args.include_qwen4 or args.local) else None,
+            include_qwen4=True
+            if (args.include_qwen4 or args.local or args.private or args.compress)
+            else None,
             caps=caps,
         )
+    except PaidModelBlockedError as exc:
+        print(f"[BLOCKED] {exc}", file=sys.stderr)
+        return 2
+
+    if args.compress:
+        raw_payload = input_text if input_text is not None else (args.prompt or "")
+        if not raw_payload.strip():
+            print("Provide --file or a prompt with --compress.", file=sys.stderr)
+            return 1
+        try:
+            compressed = compress_with_local_qwen4(
+                raw_payload,
+                config,
+                source_label=input_label or "prompt",
+            )
+        except LocalCompressorUnavailableError as exc:
+            print(f"[LOCAL_UNAVAILABLE] {exc}", file=sys.stderr)
+            return 1
+        except (PaidModelBlockedError, ValueError) as exc:
+            print(f"[BLOCKED] {exc}", file=sys.stderr)
+            return 2
+        print(compressed.summary_line, file=sys.stderr)
+        if not args.then_cloud:
+            print(compressed.brief)
+            record_run(
+                model=compressed.model,
+                mode="compress",
+                task=active_task,
+                status="ok",
+                zero_cost_verified=True,
+                telemetry_path=telemetry_path,
+                estimated_input_chars=compressed.raw_chars,
+                estimated_output_chars=compressed.brief_chars,
+            )
+            return 0
+        # Continue to cloud path using ONLY the redacted compact brief.
+        input_label = f"{input_label or 'input'} (compressed local brief)"
+        input_text = compressed.brief
+
+    if args.council:
+        raw_payload = input_text if input_text is not None else (args.prompt or "")
+        if not raw_payload.strip():
+            print("Provide a prompt, --file, or --git-diff with --council.", file=sys.stderr)
+            return 1
+        try:
+            council_res = run_council(
+                raw_payload,
+                config,
+                source_label=input_label,
+            )
+        except CouncilPrivacyError as exc:
+            print(f"[PRIVACY] {exc}", file=sys.stderr)
+            return 2
+        except CouncilQuorumError as exc:
+            print(f"[COUNCIL_QUORUM] {exc}", file=sys.stderr)
+            return 1
+        except (PaidModelBlockedError, ValueError) as exc:
+            print(f"[BLOCKED] {exc}", file=sys.stderr)
+            return 2
+        print(council_res.format_markdown())
+        return 0
+
+    if args.bench:
+        payload = run_benchmark(
+            config,
+            dry_run=args.dry_run,
+            private_only=args.private,
+        )
+        print(payload["table"])
+        return 0
+
+    try:
         root_agent = build_agent_tree(
             config,
-            task=args.task,
-            check_ollama=not (args.dry_run or args.local),
+            task=active_task,
+            check_ollama=not (args.dry_run or args.local or args.private),
+            use_agent_tools=args.tool_mode,
         )
     except PaidModelBlockedError as exc:
         print(f"[BLOCKED] {exc}", file=sys.stderr)
@@ -242,11 +676,12 @@ def main(
     if args.dry_run:
         summary = describe_agent_tree(root_agent, caps=caps)
         summary["mode"] = "dry-run"
-        summary["task"] = args.task
+        summary["task"] = active_task
+        summary["tool_mode"] = args.tool_mode
         record_run(
             model=config.root_model,
             mode="dry-run",
-            task=args.task,
+            task=active_task,
             status="ok",
             zero_cost_verified=True,
             telemetry_path=telemetry_path,
@@ -254,10 +689,10 @@ def main(
         print(json.dumps(summary, indent=2))
         return 0
 
-    composed_prompt = _compose_prompt(args.prompt, args.file, file_text, args.task)
+    composed_prompt = _compose_prompt(args.prompt, input_label, input_text, active_task)
     if not composed_prompt:
         print(
-            "Provide a prompt, --file, or pass --dry-run to validate configuration.",
+            "Provide a prompt, --file, --git-diff, or pass --dry-run to validate configuration.",
             file=sys.stderr,
         )
         return 1
@@ -267,9 +702,46 @@ def main(
             return _run_local_qwen4(
                 composed_prompt,
                 config,
-                task=args.task,
+                task=active_task,
                 mode="local",
                 telemetry_path=telemetry_path,
+                trace=args.trace,
+                verify=args.verify,
+            )
+        except PaidModelBlockedError as exc:
+            print(f"[BLOCKED] {exc}", file=sys.stderr)
+            return 2
+
+    sensitivity = scan_sensitivity(input_text if input_text is not None else composed_prompt)
+    if args.private or sensitivity.is_sensitive:
+        reason = "private_flag" if args.private else f"auto_privacy:{sensitivity.format_notice()}"
+        if not args.private:
+            print(
+                f"[PRIVACY] Sensitive pattern(s) detected ({sensitivity.format_notice()}); "
+                "blocking cloud egress and routing locally.",
+                file=sys.stderr,
+            )
+        try:
+            private_config = load_config(
+                root_model=args.root_model,
+                groq_model=args.groq_model,
+                openrouter_model=args.openrouter_model,
+                ollama_model=args.ollama_model,
+                include_ollama=True,
+                qwen4_model=args.qwen4_model,
+                include_qwen4=True,
+                caps=caps,
+            )
+            return _run_fallback_chain(
+                composed_prompt,
+                private_config,
+                task=active_task,
+                mode="private",
+                allow_cloud_groq=False,
+                telemetry_path=telemetry_path,
+                trace=args.trace,
+                verify=args.verify,
+                fallback_reason=reason,
             )
         except PaidModelBlockedError as exc:
             print(f"[BLOCKED] {exc}", file=sys.stderr)
@@ -278,24 +750,33 @@ def main(
     if not (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
         print(
             "Missing GEMINI_API_KEY (or GOOGLE_API_KEY). "
-            "Use --dry-run for zero-key validation, pass --local for local Qwen4, "
+            "Use --dry-run for zero-key validation, pass --local/--private for local routing, "
             "or add a free Google AI Studio key to .env.",
             file=sys.stderr,
         )
         return 1
 
     limiter = RateLimiter(caps=caps)
+    limiter.load_timestamps(load_recent_cloud_timestamps(telemetry_path=telemetry_path))
+    t0 = time.monotonic()
     try:
         limiter.check_and_record()
-        output = asyncio.run(retry_async(lambda: _run_live(composed_prompt, root_agent)))
+        if args.trace:
+            output, workers_used = asyncio.run(
+                retry_async(lambda: _run_live_events(composed_prompt, root_agent, trace=True))
+            )
+        else:
+            output = asyncio.run(retry_async(lambda: _run_live(composed_prompt, root_agent)))
+            workers_used = []
     except RateLimitExceededError as exc:
         record_run(
             model=config.root_model,
             mode="live",
-            task=args.task,
+            task=active_task,
             status="rate_limited",
             zero_cost_verified=True,
             telemetry_path=telemetry_path,
+            latency_ms=int((time.monotonic() - t0) * 1000),
         )
         print(f"[RATE_LIMIT] {exc}", file=sys.stderr)
         return 3
@@ -306,12 +787,16 @@ def main(
                 file=sys.stderr,
             )
             try:
-                return _run_local_qwen4(
+                return _run_fallback_chain(
                     composed_prompt,
                     config,
-                    task=args.task,
+                    task=active_task,
                     mode="fallback",
+                    allow_cloud_groq=True,
                     telemetry_path=telemetry_path,
+                    trace=args.trace,
+                    verify=args.verify,
+                    fallback_reason="cloud_429_503",
                 )
             except PaidModelBlockedError as blocked_exc:
                 print(f"[BLOCKED] {blocked_exc}", file=sys.stderr)
@@ -319,23 +804,25 @@ def main(
         record_run(
             model=config.root_model,
             mode="live",
-            task=args.task,
+            task=active_task,
             status="error",
             zero_cost_verified=True,
             telemetry_path=telemetry_path,
+            latency_ms=int((time.monotonic() - t0) * 1000),
         )
         raise
 
-    record_run(
+    return _finalize_output(
+        output,
         model=config.root_model,
         mode="live",
-        task=args.task,
-        status="ok",
-        zero_cost_verified=True,
+        task=active_task,
+        latency_ms=int((time.monotonic() - t0) * 1000),
+        input_chars=len(composed_prompt),
+        verify=args.verify,
         telemetry_path=telemetry_path,
+        workers_used=tuple(workers_used),
     )
-    print(output)
-    return 0
 
 
 if __name__ == "__main__":

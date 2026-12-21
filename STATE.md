@@ -4,10 +4,10 @@
 - Build and launch **Sub0** (`src/sub0/`), a local, strictly `$0.00` Google ADK multi-model orchestrator on Windows with fail-closed allowlists, `GOOGLE_GENAI_USE_VERTEXAI=FALSE` enforcement, loopback-only local providers (`qwen4-7900xtx` / Ollama), token/rate caps, transient `429`/`503` retry + fallback logic, local JSONL telemetry, `--stats` reporting, safe read-only `--file` input, and `--task` workflow routing.
 
 ## Current State
-- **Phase:** Committed on `main` (`ed4023a`, synced with `origin/main`) with local `qwen4-7900xtx` provider and `--local` / `503`-`429` cloud fallback
-- **Last Checked:** 2026-12-19
-  - `git status`: clean on `main...origin/main` (`ed4023a`)
-  - Pre-flight audit: Sub0 pytest `66/66` passed
+- **Phase:** Buckets A/B/C implemented on `main` (uncommitted) — hardening, deterministic verification, privacy routing, `--git-diff`, `--bench`, and stdio `sub0-mcp`
+- **Last Checked:** 2026-12-20
+  - Sub0 pytest: `84 passed` (with `test_sub0_upgrades.py` added)
+  - CLI checks: `--dry-run --tool-mode`, `--bench --dry-run`, `--stats` exited `0`
   - Local provider: `config/sub0_local_provider.json` (`http://127.0.0.1:8080/v1`, Main PC loopback)
 
 ## Settled Decisions (do not relitigate)
@@ -24,4 +24,4 @@
 - None
 
 ## Exact Next Step
-- Run live `Sub0 --local` check after confirming authenticated Qwen4 `GET /v1/models`.
+- Re-install editable package (`.\.venv\Scripts\python.exe -m pip install --no-deps --no-build-isolation -e .`) if you want `sub0-mcp.exe` in `.venv\Scripts\`, then review `git diff` and commit when ready. Run live `sub0 --local` / `--bench` after confirming authenticated Qwen4 `GET /v1/models`.

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 import re
 import time
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
@@ -121,15 +123,32 @@ class TokenAndRateCaps:
 
 @dataclass
 class RateLimiter:
-    """In-memory sliding-window rate limiter enforcing RPM and RPD caps."""
+    """Sliding-window rate limiter enforcing RPM and RPD caps (optionally hydrated from disk)."""
 
     caps: TokenAndRateCaps = field(default_factory=TokenAndRateCaps)
     _minute_window: deque[float] = field(default_factory=deque, init=False, repr=False)
     _day_window: deque[float] = field(default_factory=deque, init=False, repr=False)
 
+    def load_timestamps(
+        self,
+        timestamps: Iterable[float],
+        *,
+        now: float | None = None,
+    ) -> None:
+        """Seed minute and day windows from persisted epoch timestamps."""
+        ts = time.time() if now is None else now
+        ordered = sorted(t for t in timestamps if t <= ts)
+        self._minute_window.clear()
+        self._day_window.clear()
+        for entry in ordered:
+            if ts - entry < 86400.0:
+                self._day_window.append(entry)
+            if ts - entry < 60.0:
+                self._minute_window.append(entry)
+
     def check_and_record(self, now: float | None = None) -> None:
         """Record a request or raise RateLimitExceededError if caps would be exceeded."""
-        ts = time.monotonic() if now is None else now
+        ts = time.time() if now is None else now
         while self._minute_window and ts - self._minute_window[0] >= 60.0:
             self._minute_window.popleft()
         while self._day_window and ts - self._day_window[0] >= 86400.0:
@@ -175,6 +194,38 @@ def _is_loopback_or_rfc1918(host: str) -> bool:
     return isinstance(ip, ipaddress.IPv4Address) and any(
         ip in network for network in _RFC1918_NETWORKS
     )
+
+
+def load_qwen4_provider_manifest(
+    manifest_path: Path | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> dict | None:
+    """Load canonical Qwen4 provider metadata without reading secrets."""
+    source_env = os.environ if env is None else env
+    if manifest_path is None:
+        raw_root = source_env.get("QWEN4_REPO_ROOT")
+        repo_root = Path(raw_root) if raw_root else Path(__file__).resolve().parents[3] / "qwen4-server-7900xtx"
+        path = repo_root / "config" / "sub0_local_provider.json"
+    else:
+        path = manifest_path
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    models = data.get("models")
+    first_model = models[0] if isinstance(models, list) and models and isinstance(models[0], dict) else {}
+    return {
+        "model": str(data.get("model") or first_model.get("id") or "qwen4-7900xtx"),
+        "base_url": str(data.get("base_url") or DEFAULT_QWEN4_API_BASE),
+        "context_window": int(first_model.get("context_window") or 32768),
+        "max_output_tokens": int(first_model.get("max_output_tokens") or 8192),
+        "active_profile": data.get("active_profile"),
+    }
 
 
 def validate_local_qwen4_endpoint(
@@ -374,3 +425,77 @@ def load_config(
         include_qwen4=should_include_qwen4,
         caps=active_caps,
     )
+
+
+ROLE_CONTEXT_BUDGETS: dict[str, int] = {
+    "root": 8192,
+    "qwen4_local": 16384,
+    "groq_fast": 4096,
+    "openrouter_free": 8192,
+    "ollama_local": 4096,
+}
+
+_SECTION_PRIORITIES: dict[str, int] = {
+    "error": 100,
+    "diff": 80,
+    "code": 60,
+    "instruction": 50,
+    "boilerplate": 10,
+}
+
+
+def estimate_tokens(text: str) -> int:
+    """Fast deterministic char/4 token estimate."""
+    if not text:
+        return 0
+    return max(1, (len(text) + 3) // 4)
+
+
+def trim_context_sections(
+    sections: list[dict],
+    *,
+    role: str = "qwen4_local",
+    max_tokens: int | None = None,
+) -> dict:
+    """Trim context sections to a per-role token budget, keeping errors & diffs first (IDEA-009)."""
+    budget = int(max_tokens) if max_tokens is not None else ROLE_CONTEXT_BUDGETS.get(role, 8192)
+    ordered = sorted(
+        enumerate(sections),
+        key=lambda item: (
+            -int(item[1].get("priority", _SECTION_PRIORITIES.get(str(item[1].get("kind", "")).lower(), 20))),
+            item[0],
+        ),
+    )
+    kept_parts: list[str] = []
+    used_tokens = 0
+    kept_count = 0
+    dropped_count = 0
+
+    for _idx, sec in ordered:
+        text = str(sec.get("text") or "")
+        if not text:
+            continue
+        tok = estimate_tokens(text)
+        if used_tokens + tok <= budget:
+            kept_parts.append(text)
+            used_tokens += tok
+            kept_count += 1
+        elif used_tokens < budget:
+            remaining_chars = max(0, (budget - used_tokens) * 4 - 16)
+            if remaining_chars > 0:
+                kept_parts.append(text[:remaining_chars] + "\n...[trimmed]")
+                used_tokens = budget
+                kept_count += 1
+            else:
+                dropped_count += 1
+        else:
+            dropped_count += 1
+
+    return {
+        "text": "\n\n".join(kept_parts),
+        "kept_count": kept_count,
+        "dropped_count": dropped_count,
+        "estimated_tokens": used_tokens,
+        "budget_tokens": budget,
+    }
+

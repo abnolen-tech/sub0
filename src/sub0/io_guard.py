@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 MAX_FILE_CHARS = 16_000
@@ -70,3 +72,57 @@ def load_safe_text_file(
         )
 
     return content
+
+
+def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    kwargs: dict[str, object] = {
+        "cwd": str(cwd),
+        "stdin": subprocess.DEVNULL,
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": 15,
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        return subprocess.run(["git", *args], **kwargs)  # type: ignore[arg-type]
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise UnsafeFileAccessError(f"Failed to run git diff: {exc}") from exc
+
+
+def load_git_staged_diff(
+    workspace_root: str | Path | None = None,
+    *,
+    max_chars: int = MAX_FILE_CHARS,
+) -> str:
+    """Read `git diff --staged`, blocking sensitive filenames and >16k chars."""
+    root = Path(workspace_root or Path.cwd()).resolve()
+
+    names_proc = _run_git(["diff", "--staged", "--name-only"], cwd=root)
+    if names_proc.returncode != 0:
+        detail = (names_proc.stderr or "").strip() or f"exit code {names_proc.returncode}"
+        raise UnsafeFileAccessError(f"git diff --staged --name-only failed: {detail}")
+
+    changed_paths = [line.strip() for line in names_proc.stdout.splitlines() if line.strip()]
+    if not changed_paths:
+        return ""
+
+    for rel in changed_paths:
+        if _is_sensitive_path(Path(rel)):
+            raise UnsafeFileAccessError(
+                f"Staged diff touches sensitive file '{Path(rel).name}' and is blocked."
+            )
+
+    diff_proc = _run_git(["diff", "--staged", "--no-color"], cwd=root)
+    if diff_proc.returncode != 0:
+        detail = (diff_proc.stderr or "").strip() or f"exit code {diff_proc.returncode}"
+        raise UnsafeFileAccessError(f"git diff --staged failed: {detail}")
+
+    diff_text = diff_proc.stdout
+    if len(diff_text) > max_chars:
+        raise UnsafeFileAccessError(
+            f"Staged diff has {len(diff_text)} characters, exceeding the {max_chars}-character limit."
+        )
+    return diff_text
