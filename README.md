@@ -68,9 +68,18 @@ flowchart TD
 # (or: .\.venv\Scripts\sub0.exe --mcp)
 ```
 
+## Antigravity Quota Offload (`Qwen4 + Sub0`)
+
+Offload boilerplate generation, file reviews, CSV comparisons, and staged-diff checks to local RX 7900 XTX Qwen4 (`127.0.0.1:8080/v1`) before spending Antigravity cloud turns:
+
+- `.\.venv\Scripts\sub0.exe --local "<prompt>"` — routes directly to `qwen4_local_worker` (`openai/qwen4-7900xtx`) with zero `google.genai` calls.
+- `.\.venv\Scripts\sub0.exe --file <path> --task code-review --private --verify` — enforces `io_guard.py` (16k cap, blocks `.env`/keys), `<untrusted_data>` fence, zero cloud egress, and `--verify` syntax/AST checks.
+- `.\.venv\Scripts\sub0.exe --git-diff --private --trace` — reviews `git diff --staged` locally without secret leakage.
+- `.\.venv\Scripts\python.exe -m sub0.mcp_server` — exposes `sub0_local_review`, `sub0_verify_output`, `sub0_status`, and `sub0_run` over stdio MCP.
+
 ## Verified Test Output
 
 ```text
 .\.venv\Scripts\python.exe -m pytest -q
-84 passed
+111 passed
 ```
