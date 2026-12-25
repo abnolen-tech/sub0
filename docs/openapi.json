@@ -1,0 +1,40 @@
+{
+  "info": {
+    "title": "Sub0 Mobile & Ops API",
+    "version": "1.0.0",
+    "x-sub0-schema-version": "20261225_0001_wave1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/alerts/summary": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Bounded <=4096 byte JSON alert list with severity and dedup keys"
+          }
+        },
+        "summary": "4 KB compact delta alert feed"
+      }
+    },
+    "/healthz": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "Liveness probe"
+      }
+    },
+    "/overnight": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Snapshot JSON"
+          }
+        },
+        "summary": "Compact overnight status snapshot"
+      }
+    }
+  }
+}
