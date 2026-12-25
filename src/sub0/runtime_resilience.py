@@ -78,3 +78,55 @@ class PeriodicWalCheckpointer:
         result = graceful_sqlite_shutdown_checkpoint(conn)
         self._last_run = now
         return {"ran": True, **result}
+
+
+def wait_for_interface_ready(
+    check_fn: Callable[[], bool],
+    *,
+    max_wait_sec: float = 45.0,
+    interval_sec: float = 2.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Startup dependency wait loop (up to 45s / 2s retries) for Tailscale boot race (ID 223)."""
+    max_w = max(0.0, float(max_wait_sec))
+    step = max(0.1, float(interval_sec))
+    elapsed = 0.0
+    attempts = 0
+    while True:
+        attempts += 1
+        if check_fn():
+            return {"ready": True, "attempts": attempts, "elapsed_sec": round(elapsed, 2)}
+        if elapsed >= max_w:
+            return {"ready": False, "attempts": attempts, "elapsed_sec": round(elapsed, 2)}
+        sleep_fn(step)
+        elapsed += step
+
+
+class PerIpSlidingWindowLimiter:
+    """In-memory per-IP 30 req/min sliding window limiter for mutating routes (ID 315)."""
+
+    def __init__(
+        self,
+        *,
+        max_requests_per_min: int = 30,
+        window_sec: float = 60.0,
+        now_fn: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.max_requests = max(1, int(max_requests_per_min))
+        self.window_sec = max(1.0, float(window_sec))
+        self._now = now_fn
+        self._lock = threading.Lock()
+        self._hits: dict[str, list[float]] = {}
+
+    def allow(self, ip: str) -> tuple[bool, int]:
+        key = str(ip or "unknown").strip()
+        now = float(self._now())
+        cutoff = now - self.window_sec
+        with self._lock:
+            recent = [t for t in self._hits.get(key, []) if t > cutoff]
+            if len(recent) >= self.max_requests:
+                self._hits[key] = recent
+                return False, 0
+            recent.append(now)
+            self._hits[key] = recent
+            return True, self.max_requests - len(recent)
