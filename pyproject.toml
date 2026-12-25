@@ -3,7 +3,7 @@ name = "sub0"
 version = "0.2.0"
 description = "Sub0: local, strictly $0.00 Google ADK multi-model AI orchestrator."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
     "google-adk",
     "litellm>=1.84",
@@ -33,3 +33,7 @@ packages = ["src/sub0"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
