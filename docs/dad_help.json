@@ -1,0 +1,26 @@
+{
+  "schema_version": "dad_help.v1",
+  "title": "Dad Quick Troubleshooting Card",
+  "steps": [
+    {
+      "id": 1,
+      "label": "Lights not responding",
+      "action": "Wait 10 seconds and tap Refresh. If still stuck, use the physical wall switch."
+    },
+    {
+      "id": 2,
+      "label": "Screen says Offline",
+      "action": "Check that Wi-Fi is connected and the home router lights are solid green."
+    },
+    {
+      "id": 3,
+      "label": "Camera looks blurry or paused",
+      "action": "Tap the camera card once to wake the battery camera (takes 3-5 seconds)."
+    },
+    {
+      "id": 4,
+      "label": "Door locks",
+      "action": "Door locks are read-only on this screen for safety. Lock or unlock doors directly on the lock keypad or Eufy app."
+    }
+  ]
+}

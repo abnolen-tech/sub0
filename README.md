@@ -77,6 +77,10 @@ Offload boilerplate generation, file reviews, CSV comparisons, and staged-diff c
 - `.\.venv\Scripts\sub0.exe --git-diff --private --trace` — reviews `git diff --staged` locally without secret leakage.
 - `.\.venv\Scripts\python.exe -m sub0.mcp_server` — exposes `sub0_local_review`, `sub0_verify_output`, `sub0_status`, and `sub0_run` over stdio MCP.
 
+## OpenRouter `$0/mo` Free-Tier Quota Math
+
+OpenRouter's free tier (`:free` / `openrouter/openrouter/free`) is strictly capped at **20 RPM / 50 RPD**, and **failed requests (HTTP 429 / 500 / 502 / 503 / 504) count against the 50 RPD budget**. Warn at `45/50` and fail closed at `50/50` — never add aggressive retry loops around OpenRouter fallback calls.
+
 ## Verified Test Output
 
 ```text
