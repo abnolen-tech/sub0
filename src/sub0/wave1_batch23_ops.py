@@ -79,7 +79,7 @@ def check_env_file_metadata_warning(env_path: str | pathlib.Path) -> dict[str, A
         "exists": True,
         "world_readable": world_readable,
         "warning": True,
-        "message": "Legacy .env present — migrate to Credential Manager and remove plaintext file",
+        "message": "Legacy .env present - migrate to Credential Manager and remove plaintext file",
     }
 
 
