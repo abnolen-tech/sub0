@@ -31,10 +31,10 @@ from typing import Any, Mapping
 
 SCRATCH_ROOT = Path(r"C:\Users\1\.gemini\antigravity\scratch")
 DEFAULT_REPOS: tuple[str, ...] = (
-    "command-center",
+    "Sub0",
     "zero-cost-orchestrator",
-    "fold-touch-agent",
-    "CarBuyingAI",
+    "Touch0",
+    "Vehicle0",
     "resume-builder",
     "research-pilot",
 )

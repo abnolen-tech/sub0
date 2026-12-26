@@ -2,8 +2,8 @@
 
 Parses:
   - Python dataclasses / Pydantic BaseModels via `ast`
-  - Kotlin `data class` DTOs in `fold-touch-agent`
-  - Hub0 YAML dashboard/profile manifests in `command-center/drafts/`
+  - Kotlin `data class` DTOs in `Touch0`
+  - Hub0 YAML dashboard/profile manifests in `Sub0/drafts/`
 
 Emits unified `_blueprints/contract_graph.json` with drift error checks.
 """
@@ -27,22 +27,22 @@ _KT_DATA_CLASS_RE = re.compile(
 _KT_PARAM_RE = re.compile(r"\b(?:val|var)\s+(\w+)\s*:\s*([A-Za-z0-9_<>,.? ]+)")
 
 DEFAULT_PY_TARGETS: tuple[tuple[str, str], ...] = (
-    ("sub0", "command-center/context_bus.py"),
-    ("sub0", "command-center/smart_home_codecs.py"),
-    ("sub0", "command-center/sub0/storm_outage_engine.py"),
-    ("sub0", "command-center/sub0/voice_assist_guard.py"),
-    ("sub0", "command-center/sub0/ai_ops_governor.py"),
+    ("sub0", "Sub0/context_bus.py"),
+    ("sub0", "Sub0/smart_home_codecs.py"),
+    ("sub0", "Sub0/sub0/storm_outage_engine.py"),
+    ("sub0", "Sub0/sub0/voice_assist_guard.py"),
+    ("sub0", "Sub0/sub0/ai_ops_governor.py"),
     ("sub0", "zero-cost-orchestrator/src/sub0/dag_scheduler.py"),
     ("sub0", "zero-cost-orchestrator/src/sub0/rate_limiter.py"),
     ("sub0", "zero-cost-orchestrator/src/sub0/supply_chain_guard.py"),
     ("sub0", "zero-cost-orchestrator/src/sub0/schedule_conflict_engine.py"),
     ("sub0", "zero-cost-orchestrator/src/sub0/subscription_ledger.py"),
-    ("vehicle0", "CarBuyingAI/vehicle0_wave3_intel.py"),
+    ("vehicle0", "Vehicle0/vehicle0_wave3_intel.py"),
 )
 DEFAULT_KT_TARGETS: tuple[str, ...] = (
-    "fold-touch-agent/app/src/main/java/com/foldtouch/agent/network/CommandCenterModels.kt",
-    "fold-touch-agent/app/src/main/java/com/foldtouch/agent/alerts/WatchSosAlertBridge.kt",
-    "fold-touch-agent/app/src/main/java/com/foldtouch/agent/ui/Wave3Batch42Contracts.kt",
+    "Touch0/app/src/main/java/com/foldtouch/agent/network/CommandCenterModels.kt",
+    "Touch0/app/src/main/java/com/foldtouch/agent/alerts/WatchSosAlertBridge.kt",
+    "Touch0/app/src/main/java/com/foldtouch/agent/ui/Wave3Batch42Contracts.kt",
 )
 
 
@@ -109,7 +109,7 @@ def extract_kotlin_contracts(kt_path: Path, *, pillar: str = "touch0") -> list[d
 
 
 def extract_hub0_yaml_summary(drafts_dir: Path) -> dict[str, Any]:
-    """Summarize Hub0 HA dashboard & YAML manifest schemas under `command-center/drafts/`."""
+    """Summarize Hub0 HA dashboard & YAML manifest schemas under `Sub0/drafts/`."""
     dash_dir = drafts_dir / "ha_dashboards"
     yaml_files = sorted(dash_dir.rglob("*.yaml")) if dash_dir.is_dir() else []
     manifest_file = dash_dir / "dashboard_registry_manifest.yaml"
@@ -145,7 +145,7 @@ def compile_contract_graph(
             continue
         nodes.extend(extract_kotlin_contracts(p, pillar="touch0"))
 
-    hub0 = extract_hub0_yaml_summary(scratch_root / "command-center" / "drafts")
+    hub0 = extract_hub0_yaml_summary(scratch_root / "Sub0" / "drafts")
 
     # Verify required cross-repo anchor contracts exist.
     names = {n["name"] for n in nodes}

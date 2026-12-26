@@ -25,10 +25,10 @@ DEFAULT_REPORT_JSON = SCRATCH_ROOT / "_blueprints" / "doctor_report.json"
 DEFAULT_REPORT_MD = SCRATCH_ROOT / "_blueprints" / "doctor_report.md"
 
 CHECK_REPOS: tuple[str, ...] = (
-    "command-center",
+    "Sub0",
     "zero-cost-orchestrator",
-    "fold-touch-agent",
-    "CarBuyingAI",
+    "Touch0",
+    "Vehicle0",
     "resume-builder",
     "research-pilot",
 )
@@ -162,7 +162,7 @@ def _check_json_gate(path: Path, validator_fn: Any) -> dict[str, Any]:
 
 
 def _check_apk_budget(budget_mb: float = 5.5) -> dict[str, Any]:
-    apk = SCRATCH_ROOT / "fold-touch-agent" / "app" / "build" / "outputs" / "apk" / "sideload" / "app-sideload.apk"
+    apk = SCRATCH_ROOT / "Touch0" / "app" / "build" / "outputs" / "apk" / "sideload" / "app-sideload.apk"
     if not apk.is_file():
         return {"present": False, "ok": False, "budget_mb": budget_mb}
     mb = round(apk.stat().st_size / (1024.0 * 1024.0), 2)
@@ -208,7 +208,7 @@ def run_doctor(*, include_validators: bool = False) -> dict[str, Any]:
         "spend_cap_usd": 0.0,
     }
     if include_validators:
-        cc = SCRATCH_ROOT / "command-center" / "scripts"
+        cc = SCRATCH_ROOT / "Sub0" / "scripts"
         validators: dict[str, Any] = {}
         for script_name in (
             "validate_tasks.py",
