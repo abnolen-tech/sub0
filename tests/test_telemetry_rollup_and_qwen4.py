@@ -93,9 +93,9 @@ def test_doctor_v2_markdown_and_json_export(tmp_path: Path) -> None:
     spec.loader.exec_module(mod)
 
     rep = mod.run_doctor(include_validators=False)
-    assert rep["version"] == "2.0.0"
+    assert rep["version"] == "3.0.0"
     assert len(rep["repos"]) == 6
-    assert "# Zero-Suite Doctor v2 Health Summary" in rep["markdown_summary"]
+    assert "# Zero-Suite Doctor v3 Health Summary" in rep["markdown_summary"]
 
     jp = tmp_path / "doctor_report.json"
     mp = tmp_path / "doctor_report.md"

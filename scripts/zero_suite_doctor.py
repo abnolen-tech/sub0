@@ -35,10 +35,20 @@ CHECK_REPOS: tuple[str, ...] = (
 CHECK_PORTS: tuple[tuple[str, int], ...] = (
     ("command_center_desktop", 8787),
     ("mobile_kiosk_gateway", 8788),
+    ("alexa_readonly_funnel", 8789),
+    ("govee_local_bridge", 8765),
     ("qwen4_local_llm", 8080),
     ("lhm_sensors", 8085),
     ("eufy_bridge_ro", 3000),
 )
+# Wave 3 Epic 44 CVE & minimum version floors (offline policy manifest)
+CVE_VERSION_FLOORS: dict[str, str] = {
+    "home_assistant_core": ">=2026.12.2",
+    "go2rtc": ">=v1.11.0",
+    "eufy_mega_security": ">=v0.1.317",
+    "tailscale": ">=v1.106.5",
+    "llama_cpp": ">=b12658",
+}
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -92,22 +102,33 @@ def inspect_repo(name: str) -> dict[str, Any]:
 
 def render_markdown_summary(report: dict[str, Any]) -> str:
     lines = [
-        "# Zero-Suite Doctor v2 Health Summary",
+        "# Zero-Suite Doctor v3 Health Summary",
         "",
         f"- **Checked (UTC):** `{report.get('checked_utc')}`",
         f"- **Overall:** `{'PASS' if report.get('ok') else 'WARN'}`",
         f"- **Spend Cap:** `$0.00`",
         f"- **Brand Kit Ready:** `{report.get('brand_kit_ready')}`",
+        f"- **Contract Drift Errors:** `{report.get('contract_drift_errors', '—')}`",
         "",
         "## Repositories (6)",
         "",
-        "| Repo | Branch | HEAD | Dirty |",
-        "| :--- | :--- | :--- | ---: |",
+        "| Repo | Branch | HEAD | Dirty | Pillar Manifest |",
+        "| :--- | :--- | :--- | ---: | :--- |",
     ]
     for r in report.get("repos") or []:
+        pm = "YES" if r.get("zero_pillar_manifest") else "—"
         lines.append(
-            f"| `{r.get('repo')}` | `{r.get('branch', '—')}` | `{r.get('head', '—')}` | {r.get('dirty_files', '—')} |"
+            f"| `{r.get('repo')}` | `{r.get('branch', '—')}` | `{r.get('head', '—')}` | {r.get('dirty_files', '—')} | {pm} |"
         )
+    lines.extend([
+        "",
+        "## CVE Version Floors",
+        "",
+        "| Component | Minimum Floor |",
+        "| :--- | :--- |",
+    ])
+    for comp, floor in (report.get("cve_version_floors") or {}).items():
+        lines.append(f"| `{comp}` | `{floor}` |")
     lines.extend([
         "",
         "## Local Ports",
@@ -125,17 +146,26 @@ def render_markdown_summary(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _check_pillar_manifest(name: str) -> bool:
+    return (SCRATCH_ROOT / name / "zero_pillar.json").is_file()
+
+
 def run_doctor(*, include_validators: bool = False) -> dict[str, Any]:
-    repos = [inspect_repo(r) for r in CHECK_REPOS]
+    repos = []
+    for r in CHECK_REPOS:
+        info = inspect_repo(r)
+        info["zero_pillar_manifest"] = _check_pillar_manifest(r)
+        repos.append(info)
     ports = {label: probe_port(port) for label, port in CHECK_PORTS}
     brand_dir = SCRATCH_ROOT / "_blueprints" / "zero-brand-kit"
     brand_ok = (brand_dir / "zero_brand_showcase.html").is_file() and (brand_dir / "zero_tokens.css").is_file()
     report: dict[str, Any] = {
-        "version": "2.0.0",
+        "version": "3.0.0",
         "ok": all(r["exists"] for r in repos) and brand_ok,
         "checked_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "repos": repos,
         "ports": ports,
+        "cve_version_floors": dict(CVE_VERSION_FLOORS),
         "qwen4_health_500ms": probe_qwen4_health(timeout=0.5),
         "brand_kit_ready": brand_ok,
         "spend_cap_usd": 0.0,
@@ -143,7 +173,12 @@ def run_doctor(*, include_validators: bool = False) -> dict[str, Any]:
     if include_validators:
         cc = SCRATCH_ROOT / "command-center" / "scripts"
         validators: dict[str, Any] = {}
-        for script_name in ("validate_tasks.py", "validate_contracts.py", "validate_ha_artifacts.py"):
+        for script_name in (
+            "validate_tasks.py",
+            "validate_contracts.py",
+            "validate_ha_artifacts.py",
+            "verify_ports_and_invariants.py",
+        ):
             sp = cc / script_name
             if not sp.is_file():
                 validators[script_name] = {"ok": False, "error": "missing"}
@@ -152,7 +187,7 @@ def run_doctor(*, include_validators: bool = False) -> dict[str, Any]:
                 [sys.executable, str(sp)],
                 capture_output=True,
                 text=True,
-                timeout=15.0,
+                timeout=20.0,
                 check=False,
             )
             validators[script_name] = {"ok": proc.returncode == 0, "exit_code": proc.returncode}
