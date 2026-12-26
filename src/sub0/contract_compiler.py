@@ -29,8 +29,14 @@ _KT_PARAM_RE = re.compile(r"\b(?:val|var)\s+(\w+)\s*:\s*([A-Za-z0-9_<>,.? ]+)")
 DEFAULT_PY_TARGETS: tuple[tuple[str, str], ...] = (
     ("sub0", "command-center/context_bus.py"),
     ("sub0", "command-center/smart_home_codecs.py"),
+    ("sub0", "command-center/sub0/storm_outage_engine.py"),
+    ("sub0", "command-center/sub0/voice_assist_guard.py"),
+    ("sub0", "command-center/sub0/ai_ops_governor.py"),
     ("sub0", "zero-cost-orchestrator/src/sub0/dag_scheduler.py"),
     ("sub0", "zero-cost-orchestrator/src/sub0/rate_limiter.py"),
+    ("sub0", "zero-cost-orchestrator/src/sub0/supply_chain_guard.py"),
+    ("sub0", "zero-cost-orchestrator/src/sub0/schedule_conflict_engine.py"),
+    ("sub0", "zero-cost-orchestrator/src/sub0/subscription_ledger.py"),
     ("vehicle0", "CarBuyingAI/vehicle0_wave3_intel.py"),
 )
 DEFAULT_KT_TARGETS: tuple[str, ...] = (
@@ -143,7 +149,24 @@ def compile_contract_graph(
 
     # Verify required cross-repo anchor contracts exist.
     names = {n["name"] for n in nodes}
-    required_anchors = ("BusEvent", "DeviceSnapshot", "AlertRecord", "ActionAudit", "DagTask", "TundraSaleEstimate")
+    required_anchors = (
+        "BusEvent",
+        "DeviceSnapshot",
+        "AlertRecord",
+        "ActionAudit",
+        "DagTask",
+        "TundraSaleEstimate",
+        "DeploymentEndpoint",
+        "RouteDecision",
+        "SupplyChainFinding",
+        "CalendarOccurrence",
+        "FlexShift",
+        "SubscriptionRecord",
+        "CashEnvelopeEntry",
+        "NutReading",
+        "WhisperTranscript",
+        "Qwen4MtpProfile",
+    )
     for anchor in required_anchors:
         if anchor not in names:
             drift_errors.append(f"Required contract anchor missing: {anchor}")
@@ -157,7 +180,7 @@ def compile_contract_graph(
         seen_keys.add(key)
 
     graph = {
-        "schema_version": 4,
+        "schema_version": 5,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "node_count": len(nodes),
         "python_contracts": sum(1 for n in nodes if n["language"] == "python"),
