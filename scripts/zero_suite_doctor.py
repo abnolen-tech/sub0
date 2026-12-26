@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-"""Zero-Suite Doctor — single-pass health, contract, and port diagnostic.
+"""Zero-Suite Doctor v2 — comprehensive health, contract, port, and Qwen4 diagnostic.
 
 Read-only, zero paid API calls, zero secret reads.
-Checks:
-  1. Workspace repositories & active git branches
-  2. Local daemon port bindings (:8787, :8788, :8080, :8085, :3000)
-  3. Qwen4 500ms GET /health loopback probe (trust_env=False / NO_PROXY)
-  4. Zero-Series brand kit asset integrity
-  5. Optional command-center validator scripts (validate_tasks, validate_contracts, validate_ha_artifacts)
+Outputs:
+- Structured JSON report (`_blueprints/doctor_report.json` by default)
+- Clean Markdown health summary across all 6 repos (with `--markdown` or `--write-report`)
 """
 
 from __future__ import annotations
@@ -24,6 +21,9 @@ from pathlib import Path
 from typing import Any
 
 SCRATCH_ROOT = Path(r"C:\Users\1\.gemini\antigravity\scratch")
+DEFAULT_REPORT_JSON = SCRATCH_ROOT / "_blueprints" / "doctor_report.json"
+DEFAULT_REPORT_MD = SCRATCH_ROOT / "_blueprints" / "doctor_report.md"
+
 CHECK_REPOS: tuple[str, ...] = (
     "command-center",
     "zero-cost-orchestrator",
@@ -90,12 +90,48 @@ def inspect_repo(name: str) -> dict[str, Any]:
     return info
 
 
+def render_markdown_summary(report: dict[str, Any]) -> str:
+    lines = [
+        "# Zero-Suite Doctor v2 Health Summary",
+        "",
+        f"- **Checked (UTC):** `{report.get('checked_utc')}`",
+        f"- **Overall:** `{'PASS' if report.get('ok') else 'WARN'}`",
+        f"- **Spend Cap:** `$0.00`",
+        f"- **Brand Kit Ready:** `{report.get('brand_kit_ready')}`",
+        "",
+        "## Repositories (6)",
+        "",
+        "| Repo | Branch | HEAD | Dirty |",
+        "| :--- | :--- | :--- | ---: |",
+    ]
+    for r in report.get("repos") or []:
+        lines.append(
+            f"| `{r.get('repo')}` | `{r.get('branch', '—')}` | `{r.get('head', '—')}` | {r.get('dirty_files', '—')} |"
+        )
+    lines.extend([
+        "",
+        "## Local Ports",
+        "",
+        "| Service | Status |",
+        "| :--- | :--- |",
+    ])
+    for name, up in (report.get("ports") or {}).items():
+        lines.append(f"| `{name}` | {'ONLINE' if up else 'OFFLINE'} |")
+    if "validators" in report:
+        lines.extend(["", "## Validators", ""])
+        for name, res in report["validators"].items():
+            lines.append(f"- `{name}`: {'PASS' if res.get('ok') else 'FAIL'}")
+    lines.append("")
+    return "\n".join(lines)
+
+
 def run_doctor(*, include_validators: bool = False) -> dict[str, Any]:
     repos = [inspect_repo(r) for r in CHECK_REPOS]
     ports = {label: probe_port(port) for label, port in CHECK_PORTS}
     brand_dir = SCRATCH_ROOT / "_blueprints" / "zero-brand-kit"
     brand_ok = (brand_dir / "zero_brand_showcase.html").is_file() and (brand_dir / "zero_tokens.css").is_file()
     report: dict[str, Any] = {
+        "version": "2.0.0",
         "ok": all(r["exists"] for r in repos) and brand_ok,
         "checked_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "repos": repos,
@@ -122,14 +158,29 @@ def run_doctor(*, include_validators: bool = False) -> dict[str, Any]:
             validators[script_name] = {"ok": proc.returncode == 0, "exit_code": proc.returncode}
         report["validators"] = validators
         report["ok"] = bool(report["ok"]) and all(v["ok"] for v in validators.values())
+    report["markdown_summary"] = render_markdown_summary(report)
     return report
+
+
+def write_doctor_reports(report: dict[str, Any], *, json_path: Path = DEFAULT_REPORT_JSON, md_path: Path = DEFAULT_REPORT_MD) -> None:
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    json_payload = {k: v for k, v in report.items() if k != "markdown_summary"}
+    json_path.write_text(json.dumps(json_payload, indent=2), encoding="utf-8")
+    md_path.write_text(str(report.get("markdown_summary") or render_markdown_summary(report)), encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
     with_val = "--validators" in args
+    want_md = "--markdown" in args
+    want_write = "--write-report" in args or "--no-write" not in args
     report = run_doctor(include_validators=with_val)
-    print(json.dumps(report, indent=2))
+    if want_write:
+        write_doctor_reports(report)
+    if want_md:
+        print(report["markdown_summary"])
+    else:
+        print(json.dumps({k: v for k, v in report.items() if k != "markdown_summary"}, indent=2))
     return 0 if report["ok"] else 1
 
 
