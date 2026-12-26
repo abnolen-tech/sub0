@@ -99,3 +99,24 @@ def test_replay_classifier_full_provider_status_grid(provider: str, status_code:
         assert out["fallback"] == "qwen4-7900xtx"
     else:
         assert out["decision"] == "halt_unknown"
+
+
+def test_doctor_v3_markdown_includes_cve_floors_and_pillar_col() -> None:
+    rep = _DOCTOR.run_doctor(include_validators=False)
+    md = rep["markdown_summary"]
+    assert "# Zero-Suite Doctor v3 Health Summary" in md
+    assert "CVE Version Floors" in md
+    assert "Pillar Manifest" in md
+    assert ">=2026.12.2" in md
+    assert ">=b12658" in md
+
+
+@pytest.mark.parametrize("bad_line", ["", "   ", "[]", '"hello"', "42"])
+def test_replay_ignores_blank_and_non_dict_lines(tmp_path: Path, bad_line: str) -> None:
+    from sub0.task_replay import replay_jsonl_trace
+
+    p = tmp_path / "noisy.jsonl"
+    p.write_text(bad_line + '\n{"task_id":"ok1","status_code":200,"ok":true}\n', encoding="utf-8")
+    rep = replay_jsonl_trace(p)
+    assert rep["processed"] == 1
+    assert rep["counts"]["completed"] == 1
