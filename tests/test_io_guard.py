@@ -87,7 +87,8 @@ def test_cli_file_blocks_sensitive_and_records_task_in_telemetry(
     assert exit_code == 2
     assert "[IO_BLOCKED]" in capsys.readouterr().err
 
-    # Dry-run with --task records task type into telemetry
+    # Dry-run with --task records task type into telemetry (works from any CWD)
+    monkeypatch.chdir(Path(__file__).resolve().parent.parent)
     runs_file = tmp_path / "runs.jsonl"
     assert (
         sub0_main(
