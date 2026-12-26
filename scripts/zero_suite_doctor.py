@@ -150,6 +150,25 @@ def _check_pillar_manifest(name: str) -> bool:
     return (SCRATCH_ROOT / name / "zero_pillar.json").is_file()
 
 
+def _check_json_gate(path: Path, validator_fn: Any) -> dict[str, Any]:
+    if not path.is_file():
+        return {"present": False, "ok": False, "reason": "missing"}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        ok, summary = validator_fn(data)
+        return {"present": True, "ok": bool(ok), "summary": summary}
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        return {"present": True, "ok": False, "reason": type(exc).__name__}
+
+
+def _check_apk_budget(budget_mb: float = 5.5) -> dict[str, Any]:
+    apk = SCRATCH_ROOT / "fold-touch-agent" / "app" / "build" / "outputs" / "apk" / "sideload" / "app-sideload.apk"
+    if not apk.is_file():
+        return {"present": False, "ok": False, "budget_mb": budget_mb}
+    mb = round(apk.stat().st_size / (1024.0 * 1024.0), 2)
+    return {"present": True, "ok": mb <= budget_mb, "sideload_mb": mb, "budget_mb": budget_mb}
+
+
 def run_doctor(*, include_validators: bool = False) -> dict[str, Any]:
     repos = []
     for r in CHECK_REPOS:
@@ -159,8 +178,25 @@ def run_doctor(*, include_validators: bool = False) -> dict[str, Any]:
     ports = {label: probe_port(port) for label, port in CHECK_PORTS}
     brand_dir = SCRATCH_ROOT / "_blueprints" / "zero-brand-kit"
     brand_ok = (brand_dir / "zero_brand_showcase.html").is_file() and (brand_dir / "zero_tokens.css").is_file()
+    bp = SCRATCH_ROOT / "_blueprints"
+    v4_gates = {
+        "fuzz_100k": _check_json_gate(
+            bp / "fuzz_100k_report.json",
+            lambda d: (d.get("ok") is True and d.get("total_cases") == 100000 and d.get("crashes") == 0, f"{d.get('total_cases')} cases, {d.get('crashes')} crashes"),
+        ),
+        "mutation_audit": _check_json_gate(
+            bp / "mutation_audit_report.json",
+            lambda d: (d.get("ok") is True and d.get("kill_rate_pct") == 100.0, f"{d.get('killed_mutants')}/{d.get('total_mutants')} killed ({d.get('kill_rate_pct')}%)"),
+        ),
+        "contract_graph": _check_json_gate(
+            bp / "contract_graph.json",
+            lambda d: (d.get("ok") is True and d.get("drift_errors") == 0, f"{d.get('node_count')} nodes, {d.get('drift_errors')} drift"),
+        ),
+        "touch0_apk_budget": _check_apk_budget(5.5),
+    }
     report: dict[str, Any] = {
         "version": "3.0.0",
+        "doctor_v4_version": "4.0.0",
         "ok": all(r["exists"] for r in repos) and brand_ok,
         "checked_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "repos": repos,
@@ -168,6 +204,7 @@ def run_doctor(*, include_validators: bool = False) -> dict[str, Any]:
         "cve_version_floors": dict(CVE_VERSION_FLOORS),
         "qwen4_health_500ms": probe_qwen4_health(timeout=0.5),
         "brand_kit_ready": brand_ok,
+        "v4_omega_gates": v4_gates,
         "spend_cap_usd": 0.0,
     }
     if include_validators:

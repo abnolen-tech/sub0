@@ -96,3 +96,63 @@ def replay_jsonl_trace(trace_path: Path) -> dict[str, Any]:
         },
         "results": results,
     }
+
+
+def replay_jsonl_with_faults(
+    trace_path: Path,
+    *,
+    fault_map: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """Replay JSONL trace offline while injecting synthetic HTTP fault codes per task_id."""
+    if not trace_path.is_file():
+        raise FileNotFoundError(f"Trace file not found: {trace_path}")
+    faults = dict(fault_map or {})
+    results: list[dict[str, Any]] = []
+    injected_count = 0
+    for raw_line in trace_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        ev = json.loads(line)
+        if not isinstance(ev, dict):
+            continue
+        tid = str(ev.get("task_id") or "")
+        if tid in faults:
+            ev = {**ev, "ok": False, "status_code": int(faults[tid]), "error": f"injected_http_{int(faults[tid])}"}
+            injected_count += 1
+        outcome = classify_trace_event(ev)
+        outcome["fault_injected"] = tid in faults
+        results.append(outcome)
+    return {
+        "ok": True,
+        "external_calls": 0,
+        "spend_usd": 0.0,
+        "injected_faults": injected_count,
+        "processed": len(results),
+        "counts": {
+            "completed": sum(1 for r in results if r["decision"] == "completed"),
+            "fallback_local": sum(1 for r in results if r["decision"] == "fallback_local"),
+            "fail_fast": sum(1 for r in results if r["decision"] == "fail_fast"),
+            "halt_unknown": sum(1 for r in results if r["decision"] == "halt_unknown"),
+        },
+        "results": results,
+    }
+
+
+def diff_replay_snapshots(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
+    """Return exact task-level decision diffs between two replay reports."""
+    base_map = {str(r.get("task_id")): r.get("decision") for r in baseline.get("results") or []}
+    cand_map = {str(r.get("task_id")): r.get("decision") for r in candidate.get("results") or []}
+    changed: list[dict[str, Any]] = []
+    for tid in sorted(set(base_map) | set(cand_map)):
+        if base_map.get(tid) != cand_map.get(tid):
+            changed.append({
+                "task_id": tid,
+                "baseline": base_map.get(tid),
+                "candidate": cand_map.get(tid),
+            })
+    return {
+        "identical": len(changed) == 0,
+        "changed_count": len(changed),
+        "changes": changed,
+    }
