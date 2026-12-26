@@ -52,15 +52,43 @@ CVE_VERSION_FLOORS: dict[str, str] = {
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def probe_port(port: int, timeout: float = 0.25) -> bool:
+def probe_port(port: int, timeout: float = 0.25, host: str = "127.0.0.1") -> bool:
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+        with socket.create_connection((host, port), timeout=timeout):
             return True
     except OSError:
         return False
 
 
+def _detect_tailscale_ipv4(timeout: float = 1.5) -> str | None:
+    kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "timeout": timeout,
+        "check": False,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = NO_WINDOW
+    try:
+        proc = subprocess.run(["tailscale", "ip", "-4"], **kwargs)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    for line in proc.stdout.splitlines():
+        ip = line.strip()
+        if ip.startswith("100.") and ip.count(".") == 3:
+            return ip
+    return None
+
+
+def _is_qwen4_paused() -> bool:
+    return (SCRATCH_ROOT / "qwen4-server-7900xtx" / ".qwen4_paused").is_file()
+
+
 def probe_qwen4_health(timeout: float = 0.5) -> dict[str, Any]:
+    if _is_qwen4_paused():
+        return {"online": False, "paused": True, "reason": "paused_flag"}
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     req = urllib.request.Request("http://127.0.0.1:8080/health", method="GET")
     try:
@@ -175,7 +203,13 @@ def run_doctor(*, include_validators: bool = False) -> dict[str, Any]:
         info = inspect_repo(r)
         info["zero_pillar_manifest"] = _check_pillar_manifest(r)
         repos.append(info)
-    ports = {label: probe_port(port) for label, port in CHECK_PORTS}
+    ts_ip = _detect_tailscale_ipv4()
+    ports: dict[str, bool] = {}
+    for label, port in CHECK_PORTS:
+        up = probe_port(port)
+        if not up and label == "mobile_kiosk_gateway" and ts_ip:
+            up = probe_port(port, host=ts_ip)
+        ports[label] = up
     brand_dir = SCRATCH_ROOT / "_blueprints" / "zero-brand-kit"
     brand_ok = (brand_dir / "zero_brand_showcase.html").is_file() and (brand_dir / "zero_tokens.css").is_file()
     bp = SCRATCH_ROOT / "_blueprints"
