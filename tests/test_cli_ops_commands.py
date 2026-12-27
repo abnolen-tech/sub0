@@ -168,6 +168,17 @@ def test_cli_nvme_smart_check_json(capsys):
     assert data["passed_count"] == data["total_count"]
 
 
+def test_cli_depreciation_calc_json(capsys):
+    rc = main(["--depreciation-calc", "--purchase-usd", "18500", "--current-usd", "14500", "--years-owned", "8", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_depreciation_calc_v1"
+    assert data["dry_run"] is True
+    assert data["net_depreciation_usd"] == 4000.0
+    assert data["true_cost_per_day_usd"] > 0.0
+
+
+
 
 
 

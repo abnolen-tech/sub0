@@ -191,9 +191,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Verify PC 2 NVMe SMART health script and smartd self-test schedule in pc2_blueprint.py.",
     )
     parser.add_argument(
+        "--depreciation-calc",
+        action="store_true",
+        help="Calculate LubeLogger-style vehicle lifetime depreciation and true daily ownership cost.",
+    )
+    parser.add_argument("--purchase-usd", type=float, default=18500.0, help="Purchase price for --depreciation-calc.")
+    parser.add_argument("--current-usd", type=float, default=14500.0, help="Current value for --depreciation-calc.")
+    parser.add_argument("--years-owned", type=float, default=8.0, help="Years owned for --depreciation-calc.")
+    parser.add_argument("--cumulative-spend", type=float, default=6200.0, help="Cumulative maintenance/tax spend.")
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check, --depreciation-calc).",
     )
     parser.add_argument(
         "--file",
@@ -1302,6 +1311,35 @@ def main(
         else:
             print(f"PC2 NVME SMART CHECK: {'PASS' if all_ok else 'FAIL'} ({payload['passed_count']}/{payload['total_count']})")
         return 0 if all_ok else 1
+
+    if args.depreciation_calc:
+        buy = max(0.0, float(args.purchase_usd))
+        now = max(0.0, float(args.current_usd))
+        yrs = max(0.5, float(args.years_owned))
+        spend = max(0.0, float(args.cumulative_spend))
+        dep_total = round(buy - now, 2)
+        dep_per_yr = round(dep_total / yrs, 2)
+        all_in = round(max(0.0, dep_total) + spend, 2)
+        per_day = round(all_in / (yrs * 365.0), 2)
+        payload = {
+            "schema": "zero_suite_depreciation_calc_v1",
+            "dry_run": True,
+            "purchase_usd": buy,
+            "current_usd": now,
+            "years_owned": yrs,
+            "net_depreciation_usd": dep_total,
+            "depreciation_per_year_usd": dep_per_yr,
+            "all_in_cost_usd": all_in,
+            "true_cost_per_day_usd": per_day,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(
+                f"VEHICLE DEPRECIATION | Net=${dep_total:,.0f} (${dep_per_yr:,.0f}/yr) | "
+                f"All-In=${all_in:,.0f} -> ${per_day:.2f}/day"
+            )
+        return 0
 
     if args.dry_run:
         summary = describe_agent_tree(root_agent, caps=caps)
