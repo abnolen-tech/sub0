@@ -85,5 +85,17 @@ def test_cli_ev_charge_plan_json(capsys):
     assert data["annual_savings_vs_tundra_16mpg_usd"] > 1500.0
 
 
+def test_cli_tundra_inspection_json(capsys):
+    rc = main(["--tundra-inspection", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_tundra_inspection_v1"
+    assert data["no_trade_in"] is True
+    assert data["total_count"] == 8
+    assert data["failed_count"] == 0
+    assert data["ready_for_trip_or_sale"] is True
+
+
+
 
 

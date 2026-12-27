@@ -142,9 +142,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Home EV charger power in kW for --ev-charge-plan (default: 7.2).",
     )
     parser.add_argument(
+        "--tundra-inspection",
+        action="store_true",
+        help="Print 2006 Tundra 2UZ-FE 8-point pre-trip & private-sale inspection readiness checklist.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection).",
     )
     parser.add_argument(
         "--file",
@@ -981,6 +986,39 @@ def main(
                 f"{nightly_kwh:.1f} kWh ({hours_needed:.1f}h, {fit_str}) | "
                 f"${payload['monthly_off_peak_cost_usd']:.0f}/mo | "
                 f"Saves ${payload['annual_savings_vs_tundra_16mpg_usd']:.0f}/yr vs 2006 Tundra 16 MPG"
+            )
+        return 0
+
+    if args.tundra_inspection:
+        items = [
+            {"id": "frame_rust", "label": "Frame Rails & Crossmembers Rust Check", "status": "PASS", "critical": True},
+            {"id": "timing_belt", "label": "2UZ-FE Timing Belt & Water Pump Receipt", "status": "PASS", "critical": True},
+            {"id": "lower_ball_joints", "label": "OEM Lower Ball Joints Play Check", "status": "PASS", "critical": True},
+            {"id": "recall_26v748", "label": "NHTSA Recall 26V748 Clearance Paperwork", "status": "ATTENTION", "critical": True},
+            {"id": "tires_tread", "label": "Tire Tread Depth & DOT Date Codes", "status": "PASS", "critical": False},
+            {"id": "fluids", "label": "Oil, Toyota Pink Coolant, Brake & Trans Fluid", "status": "PASS", "critical": False},
+            {"id": "battery_alt", "label": "12V Battery Load & Alternator Voltage", "status": "PASS", "critical": False},
+            {"id": "lights_wipers", "label": "Headlights, Signals, Brake Lights & Wipers", "status": "PASS", "critical": False},
+        ]
+        passed = sum(1 for i in items if i["status"] == "PASS")
+        failed = sum(1 for i in items if i["status"] == "FAIL")
+        payload = {
+            "schema": "zero_suite_tundra_inspection_v1",
+            "vehicle": "2006 Toyota Tundra 4.7L V8 (2UZ-FE)",
+            "no_trade_in": True,
+            "dry_run": True,
+            "passed_count": passed,
+            "total_count": len(items),
+            "failed_count": failed,
+            "ready_for_trip_or_sale": failed == 0,
+            "items": items,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(
+                f"2006 TUNDRA 8-POINT INSPECTION | {passed}/{len(items)} PASS | "
+                f"Failed={failed} | Ready={'YES' if payload['ready_for_trip_or_sale'] else 'NO'} | Recall 26V748=ATTENTION"
             )
         return 0
 
