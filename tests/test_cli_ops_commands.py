@@ -178,6 +178,17 @@ def test_cli_depreciation_calc_json(capsys):
     assert data["true_cost_per_day_usd"] > 0.0
 
 
+def test_cli_nws_alert_route_json(capsys):
+    rc = main(["--nws-alert-route", "--nws-severity", "Extreme", "--nws-event", "Tornado Warning", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_nws_alert_route_v1"
+    assert data["bypass_android_dnd"] is True
+    assert data["android_channel"] == "alarm_stream"
+    assert data["locks_read_only_enforced"] is True
+
+
+
 
 
 

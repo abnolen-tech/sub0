@@ -200,9 +200,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--years-owned", type=float, default=8.0, help="Years owned for --depreciation-calc.")
     parser.add_argument("--cumulative-spend", type=float, default=6200.0, help="Cumulative maintenance/tax spend.")
     parser.add_argument(
+        "--nws-alert-route",
+        action="store_true",
+        help="Evaluate NWS severe weather alert severity routing (DND bypass, 5000K storm lights, conditional visibility).",
+    )
+    parser.add_argument("--nws-severity", default="Severe", help="NWS severity: Extreme, Severe, Moderate, Minor, Clear.")
+    parser.add_argument("--nws-event", default="Severe Thunderstorm Warning", help="NWS event name.")
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check, --depreciation-calc).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check, --depreciation-calc, --nws-alert-route).",
     )
     parser.add_argument(
         "--file",
@@ -1338,6 +1345,32 @@ def main(
             print(
                 f"VEHICLE DEPRECIATION | Net=${dep_total:,.0f} (${dep_per_yr:,.0f}/yr) | "
                 f"All-In=${all_in:,.0f} -> ${per_day:.2f}/day"
+            )
+        return 0
+
+    if args.nws_alert_route:
+        sev = str(args.nws_severity or "Clear").strip().title()
+        event = str(args.nws_event or "All Clear").strip()
+        is_clear = sev in ("Clear", "None", "")
+        bypass_dnd = sev in ("Extreme", "Severe")
+        storm_lights = sev in ("Extreme", "Severe")
+        payload = {
+            "schema": "zero_suite_nws_alert_route_v1",
+            "severity": sev,
+            "event": event,
+            "show_dashboard_card": not is_clear,
+            "bypass_android_dnd": bypass_dnd,
+            "android_channel": "alarm_stream" if bypass_dnd else "weather_advisory",
+            "stage_storm_bright_5000k": storm_lights,
+            "locks_read_only_enforced": True,
+            "pc_plugs_excluded": True,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(
+                f"NWS ROUTE [{sev}] {event} | Card={'SHOW' if payload['show_dashboard_card'] else 'HIDE'} | "
+                f"DND_Bypass={bypass_dnd} | Storm5000K={storm_lights}"
             )
         return 0
 
