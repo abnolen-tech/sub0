@@ -115,9 +115,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Probe and print the Zero-Suite Beszel-style Fleet Node Matrix (state, latency, uptime).",
     )
     parser.add_argument(
+        "--full-audit",
+        action="store_true",
+        help="Run unified Zero-Suite audit combining HAOS preflight, Fleet Matrix, Tundra summary, and Scenario Macros.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit).",
     )
     parser.add_argument(
         "--file",
@@ -823,6 +828,51 @@ def main(
                     f"up={up:6s} lat={lat:7s} {n.get('endpoint', '')}"
                 )
         return 0
+
+    if args.full_audit:
+        scratch_root = Path(__file__).resolve().parents[3]
+        sub0_root = scratch_root / "Sub0"
+        scripts_dir = sub0_root / "scripts"
+        veh_root = scratch_root / "Vehicle0"
+        for p in (sub0_root, scripts_dir, veh_root):
+            if str(p) not in sys.path:
+                sys.path.insert(0, str(p))
+        from verify_haos_preflight import verify_haos_preflight
+        from fleet_nodes import build_fleet_nodes_payload
+        from ai_scenario_presets import PRESET_CATALOG
+        from src.web_api import get_tundra_ownership_suite
+
+        haos = verify_haos_preflight(sub0_root / "drafts" / "ha_packages")
+        fleet = build_fleet_nodes_payload()
+        macros = list(PRESET_CATALOG.values())
+        tundra = get_tundra_ownership_suite()
+        report = {
+            "schema": "zero_suite_full_audit_v1",
+            "ok": bool(haos.get("ok")),
+            "haos_preflight": haos,
+            "fleet_matrix": {
+                "online_count": fleet.get("online_count", 0),
+                "live_target_count": fleet.get("live_target_count", 0),
+                "nodes_count": len(fleet.get("nodes", [])),
+            },
+            "macros_count": len(macros),
+            "tundra": {
+                "current_mileage": tundra.get("private_sale_packet", {}).get("current_mileage", 0),
+                "readiness_score_pct": tundra.get("private_sale_packet", {}).get("readiness_score_pct", 0),
+                "no_trade_in": tundra.get("private_sale_packet", {}).get("no_trade_in", True),
+                "open_recalls": tundra.get("private_sale_packet", {}).get("open_recalls", []),
+            },
+        }
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            print(
+                f"ZERO-SUITE FULL AUDIT | HAOS={'PASS' if report['ok'] else 'FAIL'} ({haos.get('packages_verified', 0)} pkgs) | "
+                f"Fleet={report['fleet_matrix']['online_count']}/{report['fleet_matrix']['live_target_count']} live | "
+                f"Macros={report['macros_count']} | Tundra={report['tundra']['current_mileage']:,} mi "
+                f"(Readiness {report['tundra']['readiness_score_pct']}%, Recalls={','.join(report['tundra']['open_recalls']) or 'None'})"
+            )
+        return 0 if report["ok"] else 1
 
     if args.dry_run:
         summary = describe_agent_tree(root_agent, caps=caps)

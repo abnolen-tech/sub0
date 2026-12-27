@@ -52,3 +52,14 @@ def test_cli_fleet_matrix_json(capsys):
     assert "online_count" in data
     assert "live_target_count" in data
 
+
+def test_cli_full_audit_json(capsys):
+    rc = main(["--full-audit", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_full_audit_v1"
+    assert data["ok"] is True
+    assert data["macros_count"] >= 7
+    assert data["tundra"]["no_trade_in"] is True
+
+
