@@ -227,9 +227,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--temp-f", type=float, default=32.0, help="Zone temperature in F for --freeze-leak-eval.")
     parser.add_argument("--moisture-detected", action="store_true", help="Flag active water leak sensor.")
     parser.add_argument(
+        "--occupancy-eval",
+        action="store_true",
+        help="Evaluate multi-person house occupancy, Guest Mode hold, and 15m away hysteresis.",
+    )
+    parser.add_argument("--residents-home", type=int, default=0, help="Residents currently in home zone.")
+    parser.add_argument("--guest-mode", action="store_true", help="Enable Guest Mode override (blocks Away).")
+    parser.add_argument("--away-min", type=int, default=20, help="Minutes since last resident left.")
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check, --depreciation-calc, --nws-alert-route, --diun-policy-check, --appliance-state, --freeze-leak-eval).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check, --depreciation-calc, --nws-alert-route, --diun-policy-check, --appliance-state, --freeze-leak-eval, --occupancy-eval).",
     )
     parser.add_argument(
         "--file",
@@ -1490,6 +1498,42 @@ def main(
             print(json.dumps(payload, indent=2))
         else:
             print(f"FREEZE/LEAK EVAL: {sev} ({temp_f:.1f}F, leak={leak}) | DND_Bypass={dnd} SlowDrip={slow_drip}")
+        return 0
+
+    if args.occupancy_eval:
+        res_home = max(0, int(args.residents_home))
+        guest = bool(args.guest_mode)
+        away_min = max(0, int(args.away_min))
+        if guest:
+            mode = "GUEST_HOLD"
+            occupied = True
+            allow_away = False
+        elif res_home > 0:
+            mode = "HOME"
+            occupied = True
+            allow_away = False
+        elif away_min < 15:
+            mode = "AWAY_HYSTERESIS_WAIT"
+            occupied = True
+            allow_away = False
+        else:
+            mode = "AWAY_CONFIRMED"
+            occupied = False
+            allow_away = True
+        payload = {
+            "schema": "zero_suite_occupancy_eval_v1",
+            "mode": mode,
+            "house_occupied": occupied,
+            "allow_away_routines": allow_away,
+            "guest_mode": guest,
+            "residents_home": res_home,
+            "away_minutes": away_min,
+            "pc_plugs_excluded": True,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"HOUSE OCCUPANCY: {mode} (occupied={occupied}, allow_away={allow_away})")
         return 0
 
     if args.dry_run:

@@ -217,6 +217,21 @@ def test_cli_freeze_leak_eval_json(capsys):
     assert data["recommend_slow_drip"] is True
 
 
+def test_cli_occupancy_eval_guest_and_away(capsys):
+    rc1 = main(["--occupancy-eval", "--residents-home", "0", "--guest-mode", "--away-min", "30", "--json"])
+    assert rc1 == 0
+    d1 = json.loads(capsys.readouterr().out)
+    assert d1["mode"] == "GUEST_HOLD"
+    assert d1["allow_away_routines"] is False
+
+    rc2 = main(["--occupancy-eval", "--residents-home", "0", "--away-min", "20", "--json"])
+    assert rc2 == 0
+    d2 = json.loads(capsys.readouterr().out)
+    assert d2["mode"] == "AWAY_CONFIRMED"
+    assert d2["allow_away_routines"] is True
+
+
+
 
 
 
