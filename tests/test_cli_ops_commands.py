@@ -106,6 +106,17 @@ def test_cli_borgmatic_check_json(capsys):
     assert data["checks"]["systemd_persistent"] is True
 
 
+def test_cli_suite_scorecard_json(capsys):
+    rc = main(["--suite-scorecard", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_scorecard_v1"
+    assert data["ok"] is True
+    assert data["score"] == 5
+    assert data["spend_usd"] == 0.0
+
+
+
 
 
 

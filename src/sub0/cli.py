@@ -152,9 +152,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Verify PC 2 Borgmatic 3-2-1-1 encrypted Docker backup retention and systemd timer configuration.",
     )
     parser.add_argument(
+        "--suite-scorecard",
+        action="store_true",
+        help="Print unified Zero-Suite 5-pillar readiness scorecard across Sub0, Hub0, Touch0, Vehicle0, and PC 2.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard).",
     )
     parser.add_argument(
         "--file",
@@ -1061,6 +1066,55 @@ def main(
                 f"retention=7d/4w/6m cache_excluded={checks['excludes_cache']} timer_persistent={checks['systemd_persistent']}"
             )
         return 0 if all_ok else 1
+
+    if args.suite_scorecard:
+        scratch_root = Path(__file__).resolve().parents[3]
+        sub0_root = scratch_root / "Sub0"
+        scripts_dir = sub0_root / "scripts"
+        veh_root = scratch_root / "Vehicle0"
+        for p in (sub0_root, scripts_dir, veh_root):
+            if str(p) not in sys.path:
+                sys.path.insert(0, str(p))
+        from verify_haos_preflight import verify_haos_preflight
+        from pc2_blueprint import build_pc2_provisioning_blueprint
+        from ai_scenario_presets import PRESET_CATALOG
+        from src.web_api import get_tundra_ownership_suite
+
+        haos = verify_haos_preflight(sub0_root / "drafts" / "ha_packages")
+        bp = build_pc2_provisioning_blueprint(gpu_mode="dual_amd")
+        tundra = get_tundra_ownership_suite()
+        apk_path = sub0_root / "static" / "downloads" / "touch0.apk"
+        apk_mb = round(apk_path.stat().st_size / (1024 * 1024), 2) if apk_path.exists() else 0.0
+        pillars = {
+            "sub0_macros_ready": len(PRESET_CATALOG) >= 7,
+            "hub0_haos_preflight_ok": bool(haos.get("ok")),
+            "touch0_apk_within_budget": apk_path.exists() and apk_mb <= 5.5,
+            "vehicle0_no_trade_in_ready": bool(tundra.get("private_sale_packet", {}).get("no_trade_in", False)),
+            "pc2_hardened_and_backed_up": (
+                "no-new-privileges:true" in str(bp.get("docker_compose_yaml", ""))
+                and "keep_daily: 7" in str(bp.get("borgmatic_config_yaml", ""))
+            ),
+        }
+        score = sum(1 for v in pillars.values() if v)
+        payload = {
+            "schema": "zero_suite_scorecard_v1",
+            "ok": all(pillars.values()),
+            "score": score,
+            "max_score": len(pillars),
+            "spend_usd": 0.0,
+            "touch0_apk_mb": apk_mb,
+            "pillars": pillars,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(
+                f"ZERO-SUITE SCORECARD: {score}/{len(pillars)} PASS | "
+                f"Sub0={pillars['sub0_macros_ready']} Hub0={pillars['hub0_haos_preflight_ok']} "
+                f"Touch0={apk_mb}MB Vehicle0={pillars['vehicle0_no_trade_in_ready']} "
+                f"PC2={pillars['pc2_hardened_and_backed_up']} | Spend=$0.00"
+            )
+        return 0 if payload["ok"] else 1
 
     if args.dry_run:
         summary = describe_agent_tree(root_agent, caps=caps)
