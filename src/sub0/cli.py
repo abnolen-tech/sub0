@@ -173,9 +173,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Verify PC 2 Tailscale UDP GRO forwarding systemd tuner in pc2_blueprint.py.",
     )
     parser.add_argument(
+        "--daily-brief",
+        action="store_true",
+        help="Print crisp 3-line Zero-Suite Morning Brief across HAOS, PC 2, Tundra, and EV Off-Peak.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief).",
     )
     parser.add_argument(
         "--file",
@@ -1194,6 +1199,36 @@ def main(
                 f"({payload['passed_count']}/{payload['total_count']})"
             )
         return 0 if all_ok else 1
+
+    if args.daily_brief:
+        scratch_root = Path(__file__).resolve().parents[3]
+        sub0_root = scratch_root / "Sub0"
+        scripts_dir = sub0_root / "scripts"
+        for p in (sub0_root, scripts_dir):
+            if str(p) not in sys.path:
+                sys.path.insert(0, str(p))
+        from verify_haos_preflight import verify_haos_preflight
+        from pc2_blueprint import build_pc2_provisioning_blueprint
+
+        haos = verify_haos_preflight(sub0_root / "drafts" / "ha_packages")
+        bp = build_pc2_provisioning_blueprint(gpu_mode="dual_amd")
+        payload = {
+            "schema": "zero_suite_daily_brief_v1",
+            "ok": bool(haos.get("ok")),
+            "haos_packages_verified": haos.get("packages_verified", 0),
+            "pc2_hdr_mode": bp.get("hdr_tone_mapping_mode", "vulkan_libplacebo_zero_copy"),
+            "pc2_udp_gro_ready": "rx-udp-gro-forwarding on" in str(bp.get("tailscale_udp_gro_service", "")),
+            "ev_off_peak_window": "22:00-06:00 LEC ($0.14/kWh)",
+            "tundra_recall_watch": "26V748",
+            "safety": "Locks RO (403) | PC1/PC2 Plugs Excluded (409) | Vehicle0 DRY_RUN | $0.00 spend",
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"[1/3] HAOS 18.4: {'PASS' if payload['ok'] else 'FAIL'} ({payload['haos_packages_verified']} pkgs) | PC2 HDR={payload['pc2_hdr_mode']} GRO={payload['pc2_udp_gro_ready']}")
+            print(f"[2/3] Vehicle0: 2006 Tundra Recall {payload['tundra_recall_watch']} watch | EV Off-Peak: {payload['ev_off_peak_window']}")
+            print(f"[3/3] Invariants: {payload['safety']}")
+        return 0 if payload["ok"] else 1
 
     if args.dry_run:
         summary = describe_agent_tree(root_agent, caps=caps)

@@ -135,6 +135,17 @@ def test_cli_tailscale_gro_check_json(capsys):
     assert data["passed_count"] == data["total_count"]
 
 
+def test_cli_daily_brief_json(capsys):
+    rc = main(["--daily-brief", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_daily_brief_v1"
+    assert data["ok"] is True
+    assert data["pc2_udp_gro_ready"] is True
+    assert data["tundra_recall_watch"] == "26V748"
+
+
+
 
 
 
