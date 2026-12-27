@@ -50,6 +50,7 @@ CVE_VERSION_FLOORS: dict[str, str] = {
     "llama_cpp": ">=b12658",
 }
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+TAILSCALE_WINDOWS_FALLBACK = r"C:\Program Files\Tailscale\tailscale.exe"
 
 
 def probe_port(port: int, timeout: float = 0.25, host: str = "127.0.0.1") -> bool:
@@ -69,21 +70,58 @@ def _detect_tailscale_ipv4(timeout: float = 1.5) -> str | None:
     }
     if os.name == "nt":
         kwargs["creationflags"] = NO_WINDOW
-    try:
-        proc = subprocess.run(["tailscale", "ip", "-4"], **kwargs)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
-    for line in proc.stdout.splitlines():
-        ip = line.strip()
-        if ip.startswith("100.") and ip.count(".") == 3:
-            return ip
+    candidates = ["tailscale"]
+    if os.name == "nt":
+        candidates.append(TAILSCALE_WINDOWS_FALLBACK)
+    for exe in candidates:
+        try:
+            proc = subprocess.run([exe, "ip", "-4"], **kwargs)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if proc.returncode != 0:
+            continue
+        for line in proc.stdout.splitlines():
+            ip = line.strip()
+            if ip.startswith("100.") and ip.count(".") == 3:
+                return ip
     return None
 
 
-def _is_qwen4_paused() -> bool:
-    return (SCRATCH_ROOT / "qwen4-server-7900xtx" / ".qwen4_paused").is_file()
+def _is_qwen4_paused(
+    sentinel_path: Path | None = None,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    path = (
+        SCRATCH_ROOT / "qwen4-server-7900xtx" / ".qwen4_paused"
+        if sentinel_path is None
+        else sentinel_path
+    )
+    if not path.is_file():
+        return False
+    try:
+        raw = path.read_text(encoding="utf-8-sig", errors="replace").strip()
+    except OSError:
+        return True
+    if raw.startswith("{"):
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            return True
+        if isinstance(payload, dict):
+            expires_raw = payload.get("expires_at_utc")
+            if isinstance(expires_raw, str) and expires_raw.strip():
+                try:
+                    exp_dt = datetime.fromisoformat(expires_raw.replace("Z", "+00:00"))
+                    if exp_dt.tzinfo is None:
+                        exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                    current = datetime.now(timezone.utc) if now is None else now
+                    if current.tzinfo is None:
+                        current = current.replace(tzinfo=timezone.utc)
+                    return current < exp_dt
+                except ValueError:
+                    return True
+    return True
 
 
 def probe_qwen4_health(timeout: float = 0.5) -> dict[str, Any]:
@@ -129,6 +167,8 @@ def inspect_repo(name: str) -> dict[str, Any]:
 
 
 def render_markdown_summary(report: dict[str, Any]) -> str:
+    drift_val = report.get("contract_drift_errors")
+    drift_display = "—" if drift_val is None else drift_val
     lines = [
         "# Zero-Suite Doctor v3 Health Summary",
         "",
@@ -136,7 +176,7 @@ def render_markdown_summary(report: dict[str, Any]) -> str:
         f"- **Overall:** `{'PASS' if report.get('ok') else 'WARN'}`",
         f"- **Spend Cap:** `$0.00`",
         f"- **Brand Kit Ready:** `{report.get('brand_kit_ready')}`",
-        f"- **Contract Drift Errors:** `{report.get('contract_drift_errors', '—')}`",
+        f"- **Contract Drift Errors:** `{drift_display}`",
         "",
         "## Repositories (6)",
         "",
@@ -197,6 +237,21 @@ def _check_apk_budget(budget_mb: float = 5.5) -> dict[str, Any]:
     return {"present": True, "ok": mb <= budget_mb, "sideload_mb": mb, "budget_mb": budget_mb}
 
 
+def _read_contract_drift_errors(graph_path: Path) -> int | None:
+    if not graph_path.is_file():
+        return None
+    try:
+        data = json.loads(graph_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    val = data.get("drift_errors")
+    if isinstance(val, int) and not isinstance(val, bool):
+        return val
+    return None
+
+
 def run_doctor(*, include_validators: bool = False) -> dict[str, Any]:
     repos = []
     for r in CHECK_REPOS:
@@ -213,6 +268,8 @@ def run_doctor(*, include_validators: bool = False) -> dict[str, Any]:
     brand_dir = SCRATCH_ROOT / "_blueprints" / "zero-brand-kit"
     brand_ok = (brand_dir / "zero_brand_showcase.html").is_file() and (brand_dir / "zero_tokens.css").is_file()
     bp = SCRATCH_ROOT / "_blueprints"
+    contract_graph_path = bp / "contract_graph.json"
+    contract_drift_errors = _read_contract_drift_errors(contract_graph_path)
     v4_gates = {
         "fuzz_100k": _check_json_gate(
             bp / "fuzz_100k_report.json",
@@ -223,7 +280,7 @@ def run_doctor(*, include_validators: bool = False) -> dict[str, Any]:
             lambda d: (d.get("ok") is True and d.get("kill_rate_pct") == 100.0, f"{d.get('killed_mutants')}/{d.get('total_mutants')} killed ({d.get('kill_rate_pct')}%)"),
         ),
         "contract_graph": _check_json_gate(
-            bp / "contract_graph.json",
+            contract_graph_path,
             lambda d: (d.get("ok") is True and d.get("drift_errors") == 0, f"{d.get('node_count')} nodes, {d.get('drift_errors')} drift"),
         ),
         "touch0_apk_budget": _check_apk_budget(5.5),
@@ -241,9 +298,19 @@ def run_doctor(*, include_validators: bool = False) -> dict[str, Any]:
         "v4_omega_gates": v4_gates,
         "spend_cap_usd": 0.0,
     }
+    if contract_drift_errors is not None:
+        report["contract_drift_errors"] = contract_drift_errors
     if include_validators:
         cc = SCRATCH_ROOT / "Sub0" / "scripts"
         validators: dict[str, Any] = {}
+        val_kwargs: dict[str, Any] = {
+            "capture_output": True,
+            "text": True,
+            "timeout": 20.0,
+            "check": False,
+        }
+        if os.name == "nt":
+            val_kwargs["creationflags"] = NO_WINDOW
         for script_name in (
             "validate_tasks.py",
             "validate_contracts.py",
@@ -254,13 +321,7 @@ def run_doctor(*, include_validators: bool = False) -> dict[str, Any]:
             if not sp.is_file():
                 validators[script_name] = {"ok": False, "error": "missing"}
                 continue
-            proc = subprocess.run(
-                [sys.executable, str(sp)],
-                capture_output=True,
-                text=True,
-                timeout=20.0,
-                check=False,
-            )
+            proc = subprocess.run([sys.executable, str(sp)], **val_kwargs)
             validators[script_name] = {"ok": proc.returncode == 0, "exit_code": proc.returncode}
         report["validators"] = validators
         report["ok"] = bool(report["ok"]) and all(v["ok"] for v in validators.values())

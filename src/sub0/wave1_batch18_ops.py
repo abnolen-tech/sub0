@@ -6,6 +6,7 @@ Covers Master 1500 Wave 1 IDs: 710, 711, 712, 713, 714, 715, 716, 717.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import pathlib
 import sqlite3
@@ -136,7 +137,7 @@ class KioskBatteryCurveStore:
 
     def __init__(self, db_path: str | pathlib.Path) -> None:
         self.db_path = pathlib.Path(db_path)
-        with sqlite3.connect(self.db_path) as conn:
+        with contextlib.closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS kiosk_battery_samples (
@@ -150,7 +151,7 @@ class KioskBatteryCurveStore:
 
     def record(self, ts_utc: str, battery_pct: int, charging: bool) -> None:
         pct = max(0, min(100, int(battery_pct)))
-        with sqlite3.connect(self.db_path) as conn:
+        with contextlib.closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.execute(
                 "INSERT INTO kiosk_battery_samples (ts_utc, battery_pct, charging) VALUES (?, ?, ?)",
                 (str(ts_utc), pct, 1 if charging else 0),
@@ -158,7 +159,7 @@ class KioskBatteryCurveStore:
             conn.commit()
 
     def summary(self) -> dict[str, Any]:
-        with sqlite3.connect(self.db_path) as conn:
+        with contextlib.closing(sqlite3.connect(self.db_path)) as conn:
             row = conn.execute(
                 "SELECT COUNT(*), MIN(battery_pct), MAX(battery_pct) FROM kiosk_battery_samples"
             ).fetchone()

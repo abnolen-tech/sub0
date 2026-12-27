@@ -712,7 +712,7 @@ def main(
             print(f"[BLOCKED] {exc}", file=sys.stderr)
             return 2
 
-    sensitivity = scan_sensitivity(input_text if input_text is not None else composed_prompt)
+    sensitivity = scan_sensitivity(composed_prompt)
     if args.private or sensitivity.is_sensitive:
         reason = "private_flag" if args.private else f"auto_privacy:{sensitivity.format_notice()}"
         if not args.private:

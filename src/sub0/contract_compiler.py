@@ -113,7 +113,7 @@ def extract_hub0_yaml_summary(drafts_dir: Path) -> dict[str, Any]:
     dash_dir = drafts_dir / "ha_dashboards"
     yaml_files = sorted(dash_dir.rglob("*.yaml")) if dash_dir.is_dir() else []
     manifest_file = dash_dir / "dashboard_registry_manifest.yaml"
-    profiles_file = dash_dir / "wave4_unified_profiles.yaml"
+    profiles_file = drafts_dir / "ha_packages" / "wave4_unified_profiles.yaml"
     return {
         "dashboard_yaml_count": len(yaml_files),
         "manifest_present": manifest_file.is_file(),

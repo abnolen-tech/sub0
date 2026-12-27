@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from sub0.agent import (
@@ -17,10 +19,24 @@ from sub0.agent import (
     is_ollama_reachable,
     is_qwen4_reachable,
 )
-from sub0.config import PaidModelBlockedError, load_config
+from sub0.compress import redact_sensitive_text
+from sub0.config import (
+    DEFAULT_OLLAMA_MODEL,
+    DEFAULT_QWEN4_MODEL,
+    PaidModelBlockedError,
+    RateLimiter,
+    RateLimitExceededError,
+    TokenAndRateCaps,
+    estimate_tokens,
+    load_config,
+)
 from sub0.io_guard import UnsafeFileAccessError, load_safe_text_file
 from sub0.privacy import scan_sensitivity, wrap_untrusted_data
-from sub0.telemetry import format_stats_table
+from sub0.telemetry import (
+    format_stats_table,
+    load_recent_cloud_timestamps,
+    record_run,
+)
 from sub0.verify import verify_output_text
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -83,6 +99,23 @@ MCP_TOOLS: list[dict[str, Any]] = [
 ]
 
 
+_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
+    str(tool["name"]): dict(tool["inputSchema"]) for tool in MCP_TOOLS
+}
+
+
+def _validate_tool_arguments(name: str, arguments: dict[str, Any]) -> str | None:
+    schema = _TOOL_SCHEMAS.get(name)
+    if schema is None:
+        return f"Unknown tool: '{name}'"
+    if schema.get("additionalProperties") is False:
+        allowed = set((schema.get("properties") or {}).keys())
+        extra = sorted(str(k) for k in arguments if k not in allowed)
+        if extra:
+            return f"Unexpected argument(s) for '{name}': {', '.join(extra)}"
+    return None
+
+
 def _text_result(text: str, *, is_error: bool = False) -> dict[str, Any]:
     return {
         "content": [{"type": "text", "text": text}],
@@ -101,13 +134,20 @@ def _execute_tool(
     arguments: dict[str, Any],
     *,
     run_agent_fn: Callable[[object, str], str] | None = None,
+    telemetry_path: Path | None = None,
+    caps: TokenAndRateCaps | None = None,
 ) -> dict[str, Any]:
+    schema_err = _validate_tool_arguments(name, arguments)
+    if schema_err is not None:
+        return _text_result(schema_err, is_error=True)
+
     runner = run_agent_fn or _default_run_agent
 
     if name == "sub0_status":
         cfg = load_config(
             include_ollama=True if arguments.get("include_ollama") else None,
             include_qwen4=True if arguments.get("include_qwen4") else None,
+            caps=caps,
         )
         tree = build_agent_tree(cfg, check_ollama=False)
         status_payload = {
@@ -120,7 +160,7 @@ def _execute_tool(
                 if cfg.include_ollama
                 else False,
             },
-            "stats": format_stats_table(),
+            "stats": format_stats_table(telemetry_path=telemetry_path),
         }
         return _text_result(json.dumps(status_payload, indent=2))
 
@@ -159,7 +199,7 @@ def _execute_tool(
         else:
             return _text_result("Provide either 'file' or non-empty 'text'.", is_error=True)
 
-        cfg = load_config(include_qwen4=True, include_ollama=True)
+        cfg = load_config(include_qwen4=True, include_ollama=True, caps=caps)
         if cfg.include_qwen4 and is_qwen4_reachable(cfg.qwen4_api_base):
             agent = build_local_qwen4_agent(cfg)
         elif cfg.include_ollama and is_ollama_reachable(cfg.ollama_base_url):
@@ -185,22 +225,101 @@ def _execute_tool(
         cfg = load_config(
             include_ollama=True if (arguments.get("include_ollama") or use_local_only) else None,
             include_qwen4=True if use_local_only else None,
+            caps=caps,
         )
+        cfg.caps.check_token_caps(input_tokens=estimate_tokens(prompt))
+
         if use_local_only:
             if cfg.include_qwen4 and is_qwen4_reachable(cfg.qwen4_api_base):
                 agent = build_local_qwen4_agent(cfg)
+                local_model = cfg.qwen4_model or DEFAULT_QWEN4_MODEL
             elif cfg.include_ollama and is_ollama_reachable(cfg.ollama_base_url):
                 agent = build_local_ollama_agent(cfg)
+                local_model = cfg.ollama_model or DEFAULT_OLLAMA_MODEL
             else:
                 reason = "private=true" if force_private else sensitivity.format_notice()
                 return _text_result(
                     f"Cloud egress blocked ({reason}), and no local worker is reachable.",
                     is_error=True,
                 )
-            return _text_result(runner(agent, prompt))
+            fallback_reason = (
+                "private_flag" if force_private else f"auto_privacy:{sensitivity.format_notice()}"
+            )
+            t0 = time.monotonic()
+            try:
+                output = runner(agent, prompt)
+            except Exception:
+                record_run(
+                    model=local_model,
+                    mode="private",
+                    task=task,
+                    status="error",
+                    zero_cost_verified=True,
+                    telemetry_path=telemetry_path,
+                    latency_ms=int((time.monotonic() - t0) * 1000),
+                    fallback_reason=fallback_reason,
+                    estimated_input_chars=len(prompt),
+                )
+                raise
+            record_run(
+                model=local_model,
+                mode="private",
+                task=task,
+                status="ok",
+                zero_cost_verified=True,
+                telemetry_path=telemetry_path,
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                fallback_reason=fallback_reason,
+                estimated_input_chars=len(prompt),
+                estimated_output_chars=len(output),
+            )
+            return _text_result(output)
+
+        limiter = RateLimiter(caps=cfg.caps)
+        limiter.load_timestamps(load_recent_cloud_timestamps(telemetry_path=telemetry_path))
+        t0 = time.monotonic()
+        try:
+            limiter.check_and_record()
+        except RateLimitExceededError as exc:
+            record_run(
+                model=cfg.root_model,
+                mode="live",
+                task=task,
+                status="rate_limited",
+                zero_cost_verified=True,
+                telemetry_path=telemetry_path,
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                estimated_input_chars=len(prompt),
+            )
+            return _text_result(f"[RATE_LIMIT] {exc}", is_error=True)
 
         tree = build_agent_tree(cfg, task=task)
-        return _text_result(runner(tree, prompt))
+        try:
+            output = runner(tree, prompt)
+        except Exception:
+            record_run(
+                model=cfg.root_model,
+                mode="live",
+                task=task,
+                status="error",
+                zero_cost_verified=True,
+                telemetry_path=telemetry_path,
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                estimated_input_chars=len(prompt),
+            )
+            raise
+        record_run(
+            model=cfg.root_model,
+            mode="live",
+            task=task,
+            status="ok",
+            zero_cost_verified=True,
+            telemetry_path=telemetry_path,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            estimated_input_chars=len(prompt),
+            estimated_output_chars=len(output),
+        )
+        return _text_result(output)
 
     return _text_result(f"Unknown tool: '{name}'", is_error=True)
 
@@ -209,6 +328,8 @@ def handle_request(
     message: dict[str, Any],
     *,
     run_agent_fn: Callable[[object, str], str] | None = None,
+    telemetry_path: Path | None = None,
+    caps: TokenAndRateCaps | None = None,
 ) -> dict[str, Any] | None:
     """Process one JSON-RPC 2.0 MCP message and return a response dict (or None for notifications)."""
     msg_id = message.get("id")
@@ -257,17 +378,31 @@ def handle_request(
                 "error": {"code": -32602, "message": "Invalid params for tools/call"},
             }
         try:
-            result = _execute_tool(tool_name, arguments, run_agent_fn=run_agent_fn)
+            result = _execute_tool(
+                tool_name,
+                arguments,
+                run_agent_fn=run_agent_fn,
+                telemetry_path=telemetry_path,
+                caps=caps,
+            )
         except (PaidModelBlockedError, UnsafeFileAccessError, ValueError) as exc:
-            result = _text_result(f"[BLOCKED] {exc}", is_error=True)
+            safe_msg, _ = redact_sensitive_text(str(exc))
+            result = _text_result(f"[BLOCKED] {safe_msg}", is_error=True)
         except Exception as exc:
-            result = _text_result(f"[ERROR] {type(exc).__name__}: {exc}", is_error=True)
+            safe_msg, _ = redact_sensitive_text(f"{type(exc).__name__}: {exc}")
+            result = _text_result(f"[ERROR] {safe_msg}", is_error=True)
+        else:
+            if result.get("isError") and isinstance(result.get("content"), list):
+                for item in result["content"]:
+                    if isinstance(item, dict) and isinstance(item.get("text"), str):
+                        item["text"], _ = redact_sensitive_text(item["text"])
         return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
+    safe_method, _ = redact_sensitive_text(method)
     return {
         "jsonrpc": "2.0",
         "id": msg_id,
-        "error": {"code": -32601, "message": f"Method not found: {method}"},
+        "error": {"code": -32601, "message": f"Method not found: {safe_method}"},
     }
 
 
@@ -298,6 +433,7 @@ def main() -> int:
         if response is not None:
             sys.stdout.write(json.dumps(response) + "\n")
             sys.stdout.flush()
+    return 0
 
 
 def build_mcp_capability_manifest() -> dict[str, Any]:

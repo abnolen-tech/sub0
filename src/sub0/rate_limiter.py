@@ -757,7 +757,7 @@ class LocalFirstRouterV5:
             dep = self.deployments[name]
             tracker = self.trackers[name]
 
-            if not tracker.allow_call(claim_probe=claim_slot):
+            if not tracker.allow_call(claim_probe=False):
                 if idx == 0:
                     first_fail_reason = f"{name}_circuit_open"
                 checks.append(
@@ -810,6 +810,24 @@ class LocalFirstRouterV5:
                         )
                     )
                     continue
+
+            if claim_slot and not tracker.allow_call(claim_probe=True):
+                if idx == 0:
+                    first_fail_reason = f"{name}_circuit_open"
+                checks.append(
+                    PreCallCheckResult(
+                        deployment=name,
+                        passed=False,
+                        reason="circuit_open",
+                        estimated_input_tokens=tok_in,
+                        requested_output_tokens=max_output_tokens,
+                        total_tokens_needed=tok_in + max(0, int(max_output_tokens)),
+                        context_window=dep.context_window,
+                        health_ok=None,
+                        no_proxy_ok=True,
+                    )
+                )
+                continue
 
             reason = "primary_local" if idx == 0 and dep.is_local else (
                 "context_window_fallback" if context_fallback else ("primary" if idx == 0 else f"fallback_after_{first_fail_reason}")
@@ -864,7 +882,7 @@ class LocalFirstRouterV5:
                 attempts.append({"deployment": name, "skipped": "no_callable"})
                 continue
 
-            if not tracker.allow_call(claim_probe=True):
+            if not tracker.allow_call(claim_probe=False):
                 attempts.append({"deployment": name, "skipped": "circuit_open"})
                 continue
 
@@ -879,6 +897,8 @@ class LocalFirstRouterV5:
                 if not chk.passed:
                     if chk.reason == "context_window_exceeded" and name in self.context_window_fallbacks:
                         context_fallback = True
+                    if chk.reason == "local_health_failed" and tracker.state == "HALF_OPEN":
+                        tracker.record_failure(error_kind="health_failed", detail="local_health_failed")
                     attempts.append({"deployment": name, "skipped": chk.reason})
                     continue
 
@@ -887,6 +907,10 @@ class LocalFirstRouterV5:
                 if not acq.allowed:
                     attempts.append({"deployment": name, "skipped": acq.reason})
                     continue
+
+            if not tracker.allow_call(claim_probe=True):
+                attempts.append({"deployment": name, "skipped": "circuit_open"})
+                continue
 
             try:
                 result = fn(prompt)

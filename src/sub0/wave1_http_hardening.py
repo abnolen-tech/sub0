@@ -104,15 +104,38 @@ class HaWebSocketEventRouter:
         self._failures = 0
 
 
+def _is_valid_port(port_str: str) -> bool:
+    if not port_str or not port_str.isascii() or not port_str.isdigit():
+        return False
+    port = int(port_str)
+    return 1 <= port <= 65535
+
+
 def _strip_host_port(raw_host: str) -> str:
     host = raw_host.strip().lower()
     if not host:
         return ""
     if host.startswith("["):
         end = host.find("]")
-        return host[1:end] if end > 1 else ""
+        if end <= 1:
+            return ""
+        inner = host[1:end]
+        rest = host[end + 1 :]
+        if rest:
+            if not rest.startswith(":") or not _is_valid_port(rest[1:]):
+                return ""
+        try:
+            ipaddress.IPv6Address(inner)
+        except ValueError:
+            return ""
+        return inner
+    if "]" in host:
+        return ""
     if host.count(":") == 1:
-        return host.rsplit(":", 1)[0]
+        name, port_str = host.rsplit(":", 1)
+        if not name or not _is_valid_port(port_str):
+            return ""
+        return name
     return host
 
 

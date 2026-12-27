@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from collections import Counter
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
@@ -195,17 +196,23 @@ def run_council(
     invoke = caller_fn or (lambda m, p: _default_invoke_model(m, p, config))
 
     opinions: list[ModelOpinion] = []
-    with ThreadPoolExecutor(max_workers=len(validated_models)) as pool:
+    deadline = time.monotonic() + max(0.0, float(timeout_sec))
+    pool = ThreadPoolExecutor(max_workers=len(validated_models))
+    try:
         future_map = {pool.submit(invoke, m, final_prompt): m for m in validated_models}
         for fut, model in future_map.items():
+            remaining = max(0.0, deadline - time.monotonic())
             try:
-                text = fut.result(timeout=timeout_sec)
+                text = fut.result(timeout=remaining)
                 opinions.append(ModelOpinion(model=model, status="ok", text=str(text or "")))
             except FutureTimeout:
+                fut.cancel()
                 opinions.append(ModelOpinion(model=model, status="timeout", text="", error="Timed out"))
             except Exception as exc:  # noqa: BLE001
                 status = "rate_limited" if _is_rate_limited(exc) else "error"
                 opinions.append(ModelOpinion(model=model, status=status, text="", error=str(exc)[:180]))
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
     responders = tuple(op.model for op in opinions if op.status == "ok" and op.text.strip())
     failed = tuple(f"{op.model} ({op.status})" for op in opinions if op.model not in responders)

@@ -6,6 +6,7 @@ Covers Master 1500 Wave 1 IDs: 958, 959, 960, 961, 962, 964, 966, 967, 968, 969,
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import pathlib
@@ -104,7 +105,7 @@ class OpenRouterStatusBreakdownStore:
 
     def __init__(self, db_path: str | pathlib.Path) -> None:
         self.db_path = pathlib.Path(db_path)
-        with sqlite3.connect(self.db_path) as conn:
+        with contextlib.closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS or_status_daily (
@@ -122,7 +123,7 @@ class OpenRouterStatusBreakdownStore:
         c200 = 1 if 200 <= code < 300 else 0
         c429 = 1 if code == 429 else 0
         c5xx = 1 if code >= 500 else 0
-        with sqlite3.connect(self.db_path) as conn:
+        with contextlib.closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.execute(
                 """
                 INSERT INTO or_status_daily (utc_day, ok_200, rl_429, err_5xx)

@@ -386,13 +386,20 @@ def evaluate_dependency(entry: DependencyEntry) -> list[SupplyChainFinding]:
                     )
 
     # 2. CVE floor check (CRITICAL)
-    canonical_cve = _CVE_ALIASES.get(norm) or _CVE_ALIASES.get(norm.replace("-", "_"))
+    cve_norm = _normalize_pkg(entry.name.rsplit("/", 1)[-1]) if entry.ecosystem == "docker" else norm
+    canonical_cve = _CVE_ALIASES.get(cve_norm) or _CVE_ALIASES.get(cve_norm.replace("-", "_"))
     if canonical_cve and canonical_cve in DEC_2026_CVE_FLOORS:
         floor_ver = DEC_2026_CVE_FLOORS[canonical_cve]
         bound_ver, _is_exact = _extract_lower_bound(entry.specifier)
         if bound_ver is None and entry.specifier.startswith(":"):
             bound_ver = entry.specifier[1:]
-        if bound_ver is not None and _cmp_versions(bound_ver, floor_ver) < 0:
+        below_floor_flagged = False
+        if (
+            bound_ver is not None
+            and any(ch.isdigit() for ch in bound_ver)
+            and _cmp_versions(bound_ver, floor_ver) < 0
+        ):
+            below_floor_flagged = True
             findings.append(
                 SupplyChainFinding(
                     severity="CRITICAL",
@@ -405,6 +412,27 @@ def evaluate_dependency(entry: DependencyEntry) -> list[SupplyChainFinding]:
                     line_no=entry.line_no,
                 )
             )
+        if not below_floor_flagged and entry.specifier:
+            for op, ver in _CLAUSE_RE.findall(entry.specifier):
+                if (op == "<" and _cmp_versions(ver, floor_ver) <= 0) or (
+                    op == "<=" and _cmp_versions(ver, floor_ver) < 0
+                ):
+                    findings.append(
+                        SupplyChainFinding(
+                            severity="CRITICAL",
+                            code="BELOW_CVE_FLOOR",
+                            repo=entry.repo,
+                            file=entry.file,
+                            package=entry.name,
+                            specifier=entry.specifier,
+                            message=(
+                                f"{entry.name} upper bound ({op}{ver}) sits below "
+                                f"Dec 2026 CVE floor >= {floor_ver}."
+                            ),
+                            line_no=entry.line_no,
+                        )
+                    )
+                    break
 
     # 3. Pinning check (WARNING / advisory)
     if entry.ecosystem == "python":

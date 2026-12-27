@@ -33,6 +33,15 @@ def read_windows_credential(target_name: str) -> str | None:
         ]
 
     advapi32 = ctypes.windll.advapi32
+    advapi32.CredReadW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+    ]
+    advapi32.CredReadW.restype = wintypes.BOOL
+    advapi32.CredFree.argtypes = [ctypes.c_void_p]
+    advapi32.CredFree.restype = None
     ptr = ctypes.POINTER(_CREDENTIALW)()
     if not advapi32.CredReadW(str(target_name), 1, 0, ctypes.byref(ptr)) or not ptr:
         return None

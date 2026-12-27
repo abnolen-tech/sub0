@@ -9,9 +9,10 @@ from pathlib import Path
 
 MAX_FILE_CHARS = 16_000
 
-_SENSITIVE_EXTENSIONS: frozenset[str] = frozenset({".key", ".pem", ".p12", ".pfx", ".jks"})
+_SENSITIVE_EXTENSIONS: frozenset[str] = frozenset({".key", ".pem", ".p12", ".pfx", ".jks", ".keystore"})
+_SENSITIVE_EXACT_NAMES: frozenset[str] = frozenset({"config.json", "local.properties"})
 _SENSITIVE_NAME_PATTERN = re.compile(
-    r"(credentials|secret|secrets|token|password|id_rsa|id_ed25519)",
+    r"(credentials|secret|secrets|token|password|id_rsa|id_ed25519|qwen4-server-6800xt)",
     re.IGNORECASE,
 )
 
@@ -25,9 +26,13 @@ def _is_sensitive_path(target: Path) -> bool:
     lower_name = name.lower()
     if lower_name == ".env" or lower_name.startswith(".env."):
         return True
+    if lower_name in _SENSITIVE_EXACT_NAMES:
+        return True
     if target.suffix.lower() in _SENSITIVE_EXTENSIONS:
         return True
     if _SENSITIVE_NAME_PATTERN.search(lower_name):
+        return True
+    if any("qwen4-server-6800xt" in part.lower() for part in target.parts):
         return True
     return False
 
@@ -58,6 +63,16 @@ def load_safe_text_file(
 
     if not target.exists() or not target.is_file():
         raise UnsafeFileAccessError(f"File not found: '{path}'.")
+
+    max_bytes = max(0, int(max_chars)) * 4
+    try:
+        file_size = target.stat().st_size
+    except OSError as exc:
+        raise UnsafeFileAccessError(f"Unable to stat file '{path}': {exc}") from exc
+    if file_size > max_bytes:
+        raise UnsafeFileAccessError(
+            f"File '{path}' is {file_size} bytes, exceeding the {max_chars}-character limit ({max_bytes} bytes)."
+        )
 
     try:
         content = target.read_text(encoding="utf-8")

@@ -8,6 +8,7 @@ Covers Master 1500 Wave 1 IDs:
 from __future__ import annotations
 
 import collections
+import contextlib
 import ctypes
 import datetime as dt
 import json
@@ -133,7 +134,7 @@ class OpenRouterFailureCounter:
         return conn
 
     def _init_db(self) -> None:
-        with self._connect() as conn:
+        with contextlib.closing(self._connect()) as conn, conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS openrouter_daily_usage (
@@ -150,7 +151,7 @@ class OpenRouterFailureCounter:
         day = utc_day or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
         is_counted_error = int(status_code) in (429, 500, 502, 503, 504)
         err_inc = 1 if is_counted_error else 0
-        with self._connect() as conn:
+        with contextlib.closing(self._connect()) as conn, conn:
             conn.execute(
                 """
                 INSERT INTO openrouter_daily_usage (utc_day, call_count, error_count, last_status)

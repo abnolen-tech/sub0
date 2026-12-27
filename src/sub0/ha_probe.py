@@ -24,6 +24,13 @@ _ALLOWED_LOCAL_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1
 _TAILSCALE_NET = ipaddress.IPv4Network("100.64.0.0/10")
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Fail-closed HTTP redirect handler preventing SSRF via 3xx redirects."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        return None
+
+
 def validate_ha_url(url: str) -> str:
     """Validate that HA_URL uses http(s) and targets only local/LAN/Tailscale/.local hosts."""
     clean = str(url or "").strip().rstrip("/")
@@ -103,7 +110,11 @@ def probe_ha_api(
         },
         method="GET",
     )
-    http_opener = opener if opener is not None else urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    http_opener = (
+        opener
+        if opener is not None
+        else urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
+    )
     try:
         with http_opener.open(req, timeout=timeout) as resp:
             status_code = int(getattr(resp, "status", resp.getcode()))

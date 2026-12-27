@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 import sqlite3
 import time
@@ -25,7 +26,7 @@ class SecurityAuditLog:
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as conn:
+        with contextlib.closing(self._connect()) as conn, conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS blocked_events (
@@ -59,7 +60,7 @@ class SecurityAuditLog:
         if code not in TRACKED_BLOCKED_CODES:
             return False
         now = time.time() if ts_epoch is None else float(ts_epoch)
-        with self._connect() as conn:
+        with contextlib.closing(self._connect()) as conn, conn:
             conn.execute(
                 "INSERT INTO blocked_events (ts_epoch, status_code, route, client_hint, reason) VALUES (?, ?, ?, ?, ?)",
                 (now, code, _redact(route), _redact(client_hint), _redact(reason)),
@@ -68,7 +69,7 @@ class SecurityAuditLog:
 
     def list_recent(self, *, limit: int = 50) -> list[dict[str, Any]]:
         safe_limit = max(1, min(int(limit), 500))
-        with self._connect() as conn:
+        with contextlib.closing(self._connect()) as conn:
             rows = conn.execute(
                 "SELECT id, ts_epoch, status_code, route, client_hint, reason FROM blocked_events ORDER BY id DESC LIMIT ?",
                 (safe_limit,),
