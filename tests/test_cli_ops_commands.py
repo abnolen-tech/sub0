@@ -96,6 +96,17 @@ def test_cli_tundra_inspection_json(capsys):
     assert data["ready_for_trip_or_sale"] is True
 
 
+def test_cli_borgmatic_check_json(capsys):
+    rc = main(["--borgmatic-check", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_borgmatic_check_v1"
+    assert data["ok"] is True
+    assert data["passed_count"] == data["total_count"]
+    assert data["checks"]["systemd_persistent"] is True
+
+
+
 
 
 
