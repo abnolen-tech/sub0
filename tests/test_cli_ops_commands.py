@@ -159,6 +159,16 @@ def test_cli_rf_channel_check_clean_and_conflict(capsys):
     assert len(d_bad["conflicts"]) >= 2
 
 
+def test_cli_nvme_smart_check_json(capsys):
+    rc = main(["--nvme-smart-check", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_nvme_smart_check_v1"
+    assert data["ok"] is True
+    assert data["passed_count"] == data["total_count"]
+
+
+
 
 
 

@@ -186,9 +186,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--zigbee-ch", type=int, default=20, help="Zigbee IEEE 802.15.4 channel (11-26; default 20).")
     parser.add_argument("--thread-ch", type=int, default=25, help="Thread IEEE 802.15.4 channel (11-26; default 25).")
     parser.add_argument(
+        "--nvme-smart-check",
+        action="store_true",
+        help="Verify PC 2 NVMe SMART health script and smartd self-test schedule in pc2_blueprint.py.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check).",
     )
     parser.add_argument(
         "--file",
@@ -1268,6 +1273,35 @@ def main(
             st = "CLEAN" if payload["ok"] else f"CONFLICTS ({len(conflicts)})"
             print(f"2.4GHz RF COEXISTENCE: {st} | Wi-Fi={wifi_ch} Zigbee={zb_ch} Thread={th_ch}")
         return 0 if payload["ok"] else 1
+
+    if args.nvme_smart_check:
+        sub0_root = Path(__file__).resolve().parents[3] / "Sub0"
+        if str(sub0_root) not in sys.path:
+            sys.path.insert(0, str(sub0_root))
+        from pc2_blueprint import build_pc2_provisioning_blueprint
+
+        bp = build_pc2_provisioning_blueprint(gpu_mode="dual_amd")
+        script = str(bp.get("nvme_smart_check_script", ""))
+        smartd = str(bp.get("smartd_conf_line", ""))
+        checks = {
+            "nvme_smart_log": "nvme smart-log" in script,
+            "critical_warning_guard": "critical_warning" in script,
+            "media_errors_guard": "media_errors" in script,
+            "smartd_schedule": "DEVICESCAN" in smartd and "(S/" in smartd,
+        }
+        all_ok = all(checks.values())
+        payload = {
+            "schema": "zero_suite_nvme_smart_check_v1",
+            "ok": all_ok,
+            "passed_count": sum(1 for v in checks.values() if v),
+            "total_count": len(checks),
+            "checks": checks,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"PC2 NVME SMART CHECK: {'PASS' if all_ok else 'FAIL'} ({payload['passed_count']}/{payload['total_count']})")
+        return 0 if all_ok else 1
 
     if args.dry_run:
         summary = describe_agent_tree(root_agent, caps=caps)
