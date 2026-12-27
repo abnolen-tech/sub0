@@ -188,6 +188,16 @@ def test_cli_nws_alert_route_json(capsys):
     assert data["locks_read_only_enforced"] is True
 
 
+def test_cli_diun_policy_check_json(capsys):
+    rc = main(["--diun-policy-check", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_diun_policy_v1"
+    assert data["ok"] is True
+    assert data["passed_count"] == data["total_count"]
+
+
+
 
 
 

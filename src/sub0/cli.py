@@ -207,9 +207,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--nws-severity", default="Severe", help="NWS severity: Extreme, Severe, Moderate, Minor, Clear.")
     parser.add_argument("--nws-event", default="Severe Thunderstorm Warning", help="NWS event name.")
     parser.add_argument(
+        "--diun-policy-check",
+        action="store_true",
+        help="Verify PC 2 uses passive Diun container update notifications (zero blind Watchtower auto-restarts).",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check, --depreciation-calc, --nws-alert-route).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check, --depreciation-calc, --nws-alert-route, --diun-policy-check).",
     )
     parser.add_argument(
         "--file",
@@ -1373,6 +1378,35 @@ def main(
                 f"DND_Bypass={bypass_dnd} | Storm5000K={storm_lights}"
             )
         return 0
+
+    if args.diun_policy_check:
+        sub0_root = Path(__file__).resolve().parents[3] / "Sub0"
+        if str(sub0_root) not in sys.path:
+            sys.path.insert(0, str(sub0_root))
+        from pc2_blueprint import build_pc2_provisioning_blueprint
+
+        bp = build_pc2_provisioning_blueprint(gpu_mode="dual_amd")
+        diun = str(bp.get("diun_compose_snippet", ""))
+        compose = str(bp.get("docker_compose_yaml", ""))
+        checks = {
+            "diun_image_pinned": "crazymax/diun:4" in diun,
+            "docker_sock_readonly": "/var/run/docker.sock:ro" in diun,
+            "no_new_privileges": "no-new-privileges:true" in diun,
+            "no_watchtower_blind_updater": "watchtower" not in compose.lower(),
+        }
+        all_ok = all(checks.values())
+        payload = {
+            "schema": "zero_suite_diun_policy_v1",
+            "ok": all_ok,
+            "passed_count": sum(1 for v in checks.values() if v),
+            "total_count": len(checks),
+            "checks": checks,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"PC2 DIUN UPDATE POLICY: {'PASS' if all_ok else 'FAIL'} ({payload['passed_count']}/{payload['total_count']})")
+        return 0 if all_ok else 1
 
     if args.dry_run:
         summary = describe_agent_tree(root_agent, caps=caps)
