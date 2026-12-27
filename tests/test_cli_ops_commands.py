@@ -75,4 +75,15 @@ def test_cli_pc2_hardening_check_json(capsys):
     assert data["checks"]["tailscale_ssh"] is True
 
 
+def test_cli_ev_charge_plan_json(capsys):
+    rc = main(["--ev-charge-plan", "--daily-miles", "40", "--charger-kw", "7.2", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_ev_charge_plan_v1"
+    assert data["dry_run"] is True
+    assert data["fits_lec_off_peak_8h_window"] is True
+    assert data["annual_savings_vs_tundra_16mpg_usd"] > 1500.0
+
+
+
 

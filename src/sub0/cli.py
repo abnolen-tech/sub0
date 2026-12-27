@@ -125,9 +125,26 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Verify PC 2 Ubuntu 26.04 LTS Jellyfin VAAPI + NUT blueprint hardening invariants.",
     )
     parser.add_argument(
+        "--ev-charge-plan",
+        action="store_true",
+        help="Calculate LEC 22:00-06:00 off-peak home EV charging schedule and annual savings vs 2006 Tundra 16 MPG.",
+    )
+    parser.add_argument(
+        "--daily-miles",
+        type=float,
+        default=38.0,
+        help="Daily commute miles for --ev-charge-plan (default: 38.0).",
+    )
+    parser.add_argument(
+        "--charger-kw",
+        type=float,
+        default=7.2,
+        help="Home EV charger power in kW for --ev-charge-plan (default: 7.2).",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan).",
     )
     parser.add_argument(
         "--file",
@@ -924,6 +941,48 @@ def main(
                 f"tailscale_ssh={checks['tailscale_ssh']}"
             )
         return 0 if all_ok else 1
+
+    if args.ev_charge_plan:
+        daily_mi = max(1.0, float(args.daily_miles))
+        charger_kw = max(1.0, float(args.charger_kw))
+        eff = 3.4
+        off_rate = 0.14
+        peak_rate = 0.19
+        gas_price = 3.05
+        baseline_mpg = 16.0
+        nightly_kwh = round((daily_mi / eff) * 1.10, 2)
+        hours_needed = round(nightly_kwh / charger_kw, 2)
+        fits_window = hours_needed <= 8.0
+        annual_kwh = nightly_kwh * 365.0
+        annual_off = round(annual_kwh * off_rate, 2)
+        annual_peak = round(annual_kwh * peak_rate, 2)
+        annual_gas = round(((daily_mi * 365.0) / baseline_mpg) * gas_price, 2)
+        payload = {
+            "schema": "zero_suite_ev_charge_plan_v1",
+            "dry_run": True,
+            "daily_miles": daily_mi,
+            "charger_kw": charger_kw,
+            "efficiency_mi_per_kwh": eff,
+            "lec_off_peak_rate_usd": off_rate,
+            "nightly_kwh_needed": nightly_kwh,
+            "charge_hours_needed": hours_needed,
+            "fits_lec_off_peak_8h_window": fits_window,
+            "monthly_off_peak_cost_usd": round(annual_off / 12.0, 2),
+            "annual_off_peak_cost_usd": annual_off,
+            "annual_off_peak_bonus_usd": round(max(0.0, annual_peak - annual_off), 2),
+            "annual_savings_vs_tundra_16mpg_usd": round(max(0.0, annual_gas - annual_off), 2),
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            fit_str = "FITS 22:00-06:00 LEC window" if fits_window else "EXCEEDS 8h window (L2 recommended)"
+            print(
+                f"LEC EV CHARGE PLAN | {daily_mi:.0f} mi/day @ {charger_kw:.1f} kW -> "
+                f"{nightly_kwh:.1f} kWh ({hours_needed:.1f}h, {fit_str}) | "
+                f"${payload['monthly_off_peak_cost_usd']:.0f}/mo | "
+                f"Saves ${payload['annual_savings_vs_tundra_16mpg_usd']:.0f}/yr vs 2006 Tundra 16 MPG"
+            )
+        return 0
 
     if args.dry_run:
         summary = describe_agent_tree(root_agent, caps=caps)
