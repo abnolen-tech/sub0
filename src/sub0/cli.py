@@ -100,9 +100,19 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="List all 7 Home & PC Scenario Macros and their safety guards from Sub0.",
     )
     parser.add_argument(
+        "--haos-preflight",
+        action="store_true",
+        help="Run the HAOS 18.4 Pre-Flight Deploy Verifier (manifest SHA-256, lock guard, live :80/:4357).",
+    )
+    parser.add_argument(
+        "--tundra-summary",
+        action="store_true",
+        help="Print 2006 Tundra ownership & private-sale readiness summary (DRY_RUN, local SQLite).",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for --health-snapshot, --pc2-blueprint, or --macros-list.",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary).",
     )
     parser.add_argument(
         "--file",
@@ -748,6 +758,42 @@ def main(
             print(f"Zero-Suite Scenario Macros ({len(items)} total | Dry-Run First | Locks RO | PC Plugs Protected)")
             for it in items:
                 print(f"  - {it['preset_id']:18s} [{it['category']}] {it['title']}: {it['summary']}")
+        return 0
+
+    if args.haos_preflight:
+        sub0_root = Path(__file__).resolve().parents[3] / "Sub0"
+        scripts_dir = sub0_root / "scripts"
+        if str(scripts_dir) not in sys.path:
+            sys.path.insert(0, str(scripts_dir))
+        from verify_haos_preflight import verify_haos_preflight
+
+        result = verify_haos_preflight(sub0_root / "drafts" / "ha_packages")
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            status = "PASS" if result.get("ok") else "FAIL"
+            print(f"{status}: HAOS 18.4 Pre-Flight ({result.get('packages_verified', 0)} packages verified, {len(result.get('errors', []))} errors)")
+            print(f"Probes: {result.get('haos_probes', {})}")
+        return 0 if result.get("ok") else 1
+
+    if args.tundra_summary:
+        veh_root = Path(__file__).resolve().parents[3] / "Vehicle0"
+        if str(veh_root) not in sys.path:
+            sys.path.insert(0, str(veh_root))
+        from src.web_api import get_tundra_ownership_suite
+
+        suite = get_tundra_ownership_suite()
+        if args.json:
+            print(json.dumps(suite, indent=2))
+        else:
+            pkt = suite.get("private_sale_packet", {})
+            an = suite.get("analytics", {})
+            print(
+                f"2006 Tundra Ownership Summary | Odometer: {pkt.get('current_mileage', 0):,} mi | "
+                f"Spend: ${an.get('total_documented_spend_usd', 0):.2f} (${an.get('maintenance_cost_per_mile_usd', 0):.3f}/mi) | "
+                f"Sale Readiness: {pkt.get('readiness_score_pct', 0)}% | Private Sale Only"
+            )
+            print(f"Open Recalls: {', '.join(pkt.get('open_recalls', [])) or 'None'}")
         return 0
 
     if args.dry_run:

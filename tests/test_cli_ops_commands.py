@@ -23,3 +23,21 @@ def test_cli_macros_list_json(capsys):
     assert data["count"] >= 7
     ids = {m["preset_id"] for m in data["macros"]}
     assert {"storm_prep", "goodnight_house", "gaming_load"}.issubset(ids)
+
+
+def test_cli_haos_preflight_json(capsys):
+    rc = main(["--haos-preflight", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["ok"] is True
+    assert data["packages_verified"] == 6
+    assert data["errors"] == []
+
+
+def test_cli_tundra_summary_json(capsys):
+    rc = main(["--tundra-summary", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert "private_sale_packet" in data
+    assert data["private_sale_packet"]["no_trade_in"] is True
+    assert "analytics" in data
