@@ -197,6 +197,17 @@ def test_cli_diun_policy_check_json(capsys):
     assert data["passed_count"] == data["total_count"]
 
 
+def test_cli_appliance_state_json(capsys):
+    rc = main(["--appliance-state", "--watts", "2.0", "--below-sec", "130", "--prev-state", "running", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_appliance_state_v1"
+    assert data["next_state"] == "done"
+    assert data["notify_cycle_done"] is True
+    assert data["pc_plugs_excluded"] is True
+
+
+
 
 
 

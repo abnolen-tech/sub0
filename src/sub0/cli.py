@@ -212,9 +212,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Verify PC 2 uses passive Diun container update notifications (zero blind Watchtower auto-restarts).",
     )
     parser.add_argument(
+        "--appliance-state",
+        action="store_true",
+        help="Evaluate smart-plug appliance power state machine with 2m hysteresis (off/idle/running/done).",
+    )
+    parser.add_argument("--watts", type=float, default=2.0, help="Current plug power in watts for --appliance-state.")
+    parser.add_argument("--below-sec", type=int, default=130, help="Seconds below threshold for --appliance-state.")
+    parser.add_argument("--prev-state", default="running", help="Previous state (off/idle/running/done).")
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check, --depreciation-calc, --nws-alert-route, --diun-policy-check).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check, --depreciation-calc, --nws-alert-route, --diun-policy-check, --appliance-state).",
     )
     parser.add_argument(
         "--file",
@@ -1407,6 +1415,36 @@ def main(
         else:
             print(f"PC2 DIUN UPDATE POLICY: {'PASS' if all_ok else 'FAIL'} ({payload['passed_count']}/{payload['total_count']})")
         return 0 if all_ok else 1
+
+    if args.appliance_state:
+        watts = max(0.0, float(args.watts))
+        below_sec = max(0, int(args.below_sec))
+        prev = str(args.prev_state or "idle").strip().lower()
+        if watts > 50.0:
+            nxt = "running"
+        elif prev == "running" and watts <= 5.0 and below_sec >= 120:
+            nxt = "done"
+        elif prev == "done" and watts < 1.0:
+            nxt = "idle"
+        elif watts < 0.2:
+            nxt = "off"
+        else:
+            nxt = prev
+        notify_done = (prev == "running" and nxt == "done")
+        payload = {
+            "schema": "zero_suite_appliance_state_v1",
+            "watts": watts,
+            "below_sec": below_sec,
+            "prev_state": prev,
+            "next_state": nxt,
+            "notify_cycle_done": notify_done,
+            "pc_plugs_excluded": True,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"APPLIANCE STATE: {prev} -> {nxt} ({watts:.1f}W, below={below_sec}s, notify={notify_done})")
+        return 0
 
     if args.dry_run:
         summary = describe_agent_tree(root_agent, caps=caps)
