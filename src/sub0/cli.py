@@ -120,9 +120,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Run unified Zero-Suite audit combining HAOS preflight, Fleet Matrix, Tundra summary, and Scenario Macros.",
     )
     parser.add_argument(
+        "--pc2-hardening-check",
+        action="store_true",
+        help="Verify PC 2 Ubuntu 26.04 LTS Jellyfin VAAPI + NUT blueprint hardening invariants.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check).",
     )
     parser.add_argument(
         "--file",
@@ -873,6 +878,52 @@ def main(
                 f"(Readiness {report['tundra']['readiness_score_pct']}%, Recalls={','.join(report['tundra']['open_recalls']) or 'None'})"
             )
         return 0 if report["ok"] else 1
+
+    if args.pc2_hardening_check:
+        sub0_root = Path(__file__).resolve().parents[3] / "Sub0"
+        if str(sub0_root) not in sys.path:
+            sys.path.insert(0, str(sub0_root))
+        from pc2_blueprint import build_pc2_provisioning_blueprint
+
+        bp = build_pc2_provisioning_blueprint(gpu_mode="dual_amd")
+        compose = str(bp.get("docker_compose_yaml", ""))
+        bootstrap = "\n".join(
+            [str(s) for s in bp.get("bootstrap_steps", [])]
+            + [
+                str(bp.get("unattended_upgrades_command", "")),
+                str(bp.get("tailscale_ssh_command", "")),
+            ]
+        )
+        checklist = list(bp.get("hardening_checklist", []))
+        checks = {
+            "no_new_privileges": "no-new-privileges:true" in compose,
+            "vaapi_groups": ("video" in compose and "render" in compose and "/dev/dri:/dev/dri" in compose),
+            "loopback_healthcheck": "127.0.0.1:8096/health" in compose,
+            "unattended_upgrades": "unattended-upgrades" in bootstrap,
+            "tailscale_ssh": "tailscale up --ssh" in bootstrap,
+            "hardening_checklist_present": len(checklist) >= 4,
+        }
+        all_ok = all(checks.values())
+        payload = {
+            "schema": "zero_suite_pc2_hardening_v1",
+            "ok": all_ok,
+            "gpu_mode": bp.get("gpu_mode", "dual_amd"),
+            "checks": checks,
+            "passed_count": sum(1 for v in checks.values() if v),
+            "total_count": len(checks),
+            "checklist_items": checklist,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            status = "PASS" if all_ok else "FAIL"
+            print(
+                f"PC2 HARDENING CHECK: {status} ({payload['passed_count']}/{payload['total_count']}) | "
+                f"no-new-privileges={checks['no_new_privileges']} vaapi={checks['vaapi_groups']} "
+                f"healthcheck={checks['loopback_healthcheck']} unattended={checks['unattended_upgrades']} "
+                f"tailscale_ssh={checks['tailscale_ssh']}"
+            )
+        return 0 if all_ok else 1
 
     if args.dry_run:
         summary = describe_agent_tree(root_agent, caps=caps)

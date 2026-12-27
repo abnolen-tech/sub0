@@ -63,3 +63,16 @@ def test_cli_full_audit_json(capsys):
     assert data["tundra"]["no_trade_in"] is True
 
 
+def test_cli_pc2_hardening_check_json(capsys):
+    rc = main(["--pc2-hardening-check", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_pc2_hardening_v1"
+    assert data["ok"] is True
+    assert data["passed_count"] == data["total_count"]
+    assert data["checks"]["no_new_privileges"] is True
+    assert data["checks"]["loopback_healthcheck"] is True
+    assert data["checks"]["tailscale_ssh"] is True
+
+
+
