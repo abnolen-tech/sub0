@@ -157,9 +157,20 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Print unified Zero-Suite 5-pillar readiness scorecard across Sub0, Hub0, Touch0, Vehicle0, and PC 2.",
     )
     parser.add_argument(
+        "--road-trip-plan",
+        action="store_true",
+        help="Estimate SC road-trip EV vs 2006 Tundra fuel/DCFC cost and charging stops.",
+    )
+    parser.add_argument(
+        "--trip-miles",
+        type=float,
+        default=420.0,
+        help="Round-trip miles for --road-trip-plan (default: 420.0).",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan).",
     )
     parser.add_argument(
         "--file",
@@ -1115,6 +1126,38 @@ def main(
                 f"PC2={pillars['pc2_hardened_and_backed_up']} | Spend=$0.00"
             )
         return 0 if payload["ok"] else 1
+
+    if args.road_trip_plan:
+        import math
+
+        miles = max(10.0, float(args.trip_miles))
+        ev_range = 265.0
+        dcfc_rate = 0.44
+        home_rate = 0.14
+        gas_price = 3.05
+        home_leg = min(miles, ev_range * 0.85)
+        dcfc_leg = max(0.0, miles - home_leg)
+        stops = int(math.ceil(dcfc_leg / (ev_range * 0.65))) if dcfc_leg > 0 else 0
+        ev_cost = round((home_leg / 3.4) * home_rate + (dcfc_leg / 3.1) * dcfc_rate, 2)
+        gas_cost = round((miles / 16.0) * gas_price, 2)
+        payload = {
+            "schema": "zero_suite_road_trip_v1",
+            "dry_run": True,
+            "round_trip_miles": miles,
+            "dcfc_stops": stops,
+            "estimated_charge_minutes": stops * 22,
+            "ev_total_cost_usd": ev_cost,
+            "tundra_gas_cost_usd": gas_cost,
+            "ev_savings_usd": round(gas_cost - ev_cost, 2),
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(
+                f"SC ROAD-TRIP PLAN ({miles:.0f} mi) | EV=${ev_cost:.2f} ({stops} DCFC stops, ~{stops*22}m) "
+                f"vs 2006 Tundra 16 MPG=${gas_cost:.2f} | EV saves ${payload['ev_savings_usd']:.2f}"
+            )
+        return 0
 
     if args.dry_run:
         summary = describe_agent_tree(root_agent, caps=caps)

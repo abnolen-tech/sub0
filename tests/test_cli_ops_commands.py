@@ -116,6 +116,17 @@ def test_cli_suite_scorecard_json(capsys):
     assert data["spend_usd"] == 0.0
 
 
+def test_cli_road_trip_plan_json(capsys):
+    rc = main(["--road-trip-plan", "--trip-miles", "420", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_road_trip_v1"
+    assert data["dry_run"] is True
+    assert data["dcfc_stops"] >= 1
+    assert data["ev_savings_usd"] > 35.0
+
+
+
 
 
 
