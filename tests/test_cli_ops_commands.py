@@ -207,6 +207,17 @@ def test_cli_appliance_state_json(capsys):
     assert data["pc_plugs_excluded"] is True
 
 
+def test_cli_freeze_leak_eval_json(capsys):
+    rc = main(["--freeze-leak-eval", "--temp-f", "32", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_freeze_leak_v1"
+    assert data["severity"] == "CRITICAL_FREEZE"
+    assert data["bypass_android_dnd"] is True
+    assert data["recommend_slow_drip"] is True
+
+
+
 
 
 

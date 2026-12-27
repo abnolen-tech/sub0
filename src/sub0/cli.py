@@ -220,9 +220,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--below-sec", type=int, default=130, help="Seconds below threshold for --appliance-state.")
     parser.add_argument("--prev-state", default="running", help="Previous state (off/idle/running/done).")
     parser.add_argument(
+        "--freeze-leak-eval",
+        action="store_true",
+        help="Evaluate dual-threshold freeze (36F warn / 33F critical slow-drip) and moisture leak alert routing.",
+    )
+    parser.add_argument("--temp-f", type=float, default=32.0, help="Zone temperature in F for --freeze-leak-eval.")
+    parser.add_argument("--moisture-detected", action="store_true", help="Flag active water leak sensor.")
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check, --depreciation-calc, --nws-alert-route, --diun-policy-check, --appliance-state).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check, --depreciation-calc, --nws-alert-route, --diun-policy-check, --appliance-state, --freeze-leak-eval).",
     )
     parser.add_argument(
         "--file",
@@ -1444,6 +1451,45 @@ def main(
             print(json.dumps(payload, indent=2))
         else:
             print(f"APPLIANCE STATE: {prev} -> {nxt} ({watts:.1f}W, below={below_sec}s, notify={notify_done})")
+        return 0
+
+    if args.freeze_leak_eval:
+        temp_f = float(args.temp_f)
+        leak = bool(args.moisture_detected)
+        if leak:
+            sev = "CRITICAL_LEAK"
+            dnd = True
+            slow_drip = False
+            repeat_min = 3
+        elif temp_f <= 33.0:
+            sev = "CRITICAL_FREEZE"
+            dnd = True
+            slow_drip = True
+            repeat_min = 5
+        elif temp_f <= 36.0:
+            sev = "WARN_FREEZE"
+            dnd = False
+            slow_drip = False
+            repeat_min = 0
+        else:
+            sev = "OK"
+            dnd = False
+            slow_drip = False
+            repeat_min = 0
+        payload = {
+            "schema": "zero_suite_freeze_leak_v1",
+            "temp_f": temp_f,
+            "moisture_detected": leak,
+            "severity": sev,
+            "bypass_android_dnd": dnd,
+            "recommend_slow_drip": slow_drip,
+            "repeat_alert_minutes": repeat_min,
+            "local_zigbee_resilient": True,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"FREEZE/LEAK EVAL: {sev} ({temp_f:.1f}F, leak={leak}) | DND_Bypass={dnd} SlowDrip={slow_drip}")
         return 0
 
     if args.dry_run:
