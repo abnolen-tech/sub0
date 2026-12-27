@@ -47,6 +47,7 @@ from sub0.config import (
     load_config,
     validate_local_qwen4_endpoint,
 )
+from sub0.health_snapshot import collect_full_health_snapshot, format_health_snapshot_table
 from sub0.io_guard import UnsafeFileAccessError, load_git_staged_diff, load_safe_text_file
 from sub0.privacy import scan_sensitivity, wrap_untrusted_data
 from sub0.retry import _iter_exception_chain, retry_async
@@ -79,6 +80,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--stats",
         action="store_true",
         help="Print usage summary from .sub0/runs.jsonl and exit.",
+    )
+    parser.add_argument(
+        "--health-snapshot",
+        action="store_true",
+        help="Run a $0.00 read-only Full Health Snapshot across Sub0, HAOS, Qwen4, Touch0 APK, and Vehicle0.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON output for --health-snapshot.",
     )
     parser.add_argument(
         "--file",
@@ -672,6 +683,14 @@ def main(
     except PaidModelBlockedError as exc:
         print(f"[BLOCKED] {exc}", file=sys.stderr)
         return 2
+
+    if args.health_snapshot:
+        snap = collect_full_health_snapshot()
+        if args.json:
+            print(json.dumps(snap, indent=2))
+        else:
+            print(format_health_snapshot_table(snap))
+        return 0
 
     if args.dry_run:
         summary = describe_agent_tree(root_agent, caps=caps)
