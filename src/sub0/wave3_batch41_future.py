@@ -56,7 +56,7 @@ def log_tundra_service(conn: sqlite3.Connection, *, date_iso: str, mileage: int,
         (str(date_iso), int(mileage), str(item), str(notes)),
     )
     conn.commit()
-    return int(cur.lastrowid)
+    return int(cur.lastrowid or 0)
 
 
 def due_seasonal_maintenance(tasks: Iterable[dict[str, Any]], *, days_ahead: int = 7) -> list[dict[str, Any]]:

@@ -90,19 +90,19 @@ def load_safe_text_file(
 
 
 def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    kwargs: dict[str, object] = {
-        "cwd": str(cwd),
-        "stdin": subprocess.DEVNULL,
-        "capture_output": True,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
-        "timeout": 15,
-    }
-    if sys.platform == "win32":
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
     try:
-        return subprocess.run(["git", *args], **kwargs)  # type: ignore[arg-type]
+        return subprocess.run(
+            ["git", *args],
+            cwd=str(cwd),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            creationflags=creationflags,
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         raise UnsafeFileAccessError(f"Failed to run git diff: {exc}") from exc
 

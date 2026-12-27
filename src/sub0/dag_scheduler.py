@@ -138,7 +138,8 @@ class DagScheduler:
                 dependents[dep].append(tid)
 
         checkpoint = self._load_checkpoint() if resume else {}
-        completed_ckpt = checkpoint.get("completed") if isinstance(checkpoint.get("completed"), dict) else {}
+        completed_raw = checkpoint.get("completed")
+        completed_ckpt: dict[str, Any] = completed_raw if isinstance(completed_raw, dict) else {}
         for tid, meta in completed_ckpt.items():
             if tid in self.tasks and isinstance(meta, dict) and meta.get("status") == "done":
                 results[tid] = DagResult(

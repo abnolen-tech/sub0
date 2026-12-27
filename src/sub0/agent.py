@@ -78,7 +78,7 @@ def read_qwen4_pause_lease(
         if not raw_root and "PYTEST_CURRENT_TEST" in os.environ:
             return {"paused": False, "expired": False, "format": None}
         repo_root = Path(raw_root) if raw_root else Path(__file__).resolve().parents[3] / "qwen4-server-7900xtx"
-        candidates = (repo_root / ".qwen4_paused", repo_root.parent / ".qwen4_paused")
+        candidates: tuple[Path, ...] = (repo_root / ".qwen4_paused", repo_root.parent / ".qwen4_paused")
     else:
         candidates = tuple(sentinel_paths)
     now = datetime.now(timezone.utc) if now_utc is None else now_utc
