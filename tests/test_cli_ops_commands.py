@@ -1,0 +1,25 @@
+"""Tests for --pc2-blueprint and --macros-list CLI ops commands (FEAT-023)."""
+
+from __future__ import annotations
+
+import json
+
+from sub0.cli import main
+
+
+def test_cli_pc2_blueprint_json(capsys):
+    rc = main(["--pc2-blueprint", "dual_amd", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_pc2_blueprint_v1"
+    assert data["gpu_mode"] == "dual_amd"
+    assert "/dev/dri:/dev/dri" in data["docker_compose_yaml"]
+
+
+def test_cli_macros_list_json(capsys):
+    rc = main(["--macros-list", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["count"] >= 7
+    ids = {m["preset_id"] for m in data["macros"]}
+    assert {"storm_prep", "goodnight_house", "gaming_load"}.issubset(ids)

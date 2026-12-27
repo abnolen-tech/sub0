@@ -87,9 +87,22 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Run a $0.00 read-only Full Health Snapshot across Sub0, HAOS, Qwen4, Touch0 APK, and Vehicle0.",
     )
     parser.add_argument(
+        "--pc2-blueprint",
+        nargs="?",
+        const="igpu_7700x",
+        default=None,
+        choices=("igpu_7700x", "rx6800xt_vaapi", "dual_amd"),
+        help="Print the $0.00 Ubuntu 26.04 LTS Server provisioning blueprint for PC 2 (default: igpu_7700x).",
+    )
+    parser.add_argument(
+        "--macros-list",
+        action="store_true",
+        help="List all 7 Home & PC Scenario Macros and their safety guards from Sub0.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for --health-snapshot.",
+        help="Emit machine-readable JSON output for --health-snapshot, --pc2-blueprint, or --macros-list.",
     )
     parser.add_argument(
         "--file",
@@ -690,6 +703,51 @@ def main(
             print(json.dumps(snap, indent=2))
         else:
             print(format_health_snapshot_table(snap))
+        return 0
+
+    if args.pc2_blueprint is not None:
+        sub0_root = Path(__file__).resolve().parents[3] / "Sub0"
+        if str(sub0_root) not in sys.path:
+            sys.path.insert(0, str(sub0_root))
+        from pc2_blueprint import build_pc2_provisioning_blueprint
+
+        bp = build_pc2_provisioning_blueprint(gpu_mode=args.pc2_blueprint)
+        if args.json:
+            print(json.dumps(bp, indent=2))
+        else:
+            print(f"PC 2 Provisioning Blueprint ({bp['target_os']} | mode={bp['gpu_mode']})")
+            print(f"Hardware: {bp['hardware']}")
+            print(f"GPU Note: {bp['gpu_note']}")
+            print("\n--- docker-compose.yml ---")
+            print(bp["docker_compose_yaml"])
+            print("\n--- upsmon.conf (HAOS NUT Client) ---")
+            print(bp["nut_upsmon_conf"])
+            print("\n--- Bootstrap Checklist ---")
+            for step in bp["bootstrap_steps"]:
+                print(step)
+        return 0
+
+    if args.macros_list:
+        sub0_root = Path(__file__).resolve().parents[3] / "Sub0"
+        if str(sub0_root) not in sys.path:
+            sys.path.insert(0, str(sub0_root))
+        from ai_scenario_presets import PRESET_CATALOG
+
+        items = [
+            {
+                "preset_id": p.get("preset_id"),
+                "title": p.get("title"),
+                "category": p.get("category"),
+                "summary": p.get("summary"),
+            }
+            for p in PRESET_CATALOG.values()
+        ]
+        if args.json:
+            print(json.dumps({"count": len(items), "macros": items}, indent=2))
+        else:
+            print(f"Zero-Suite Scenario Macros ({len(items)} total | Dry-Run First | Locks RO | PC Plugs Protected)")
+            for it in items:
+                print(f"  - {it['preset_id']:18s} [{it['category']}] {it['title']}: {it['summary']}")
         return 0
 
     if args.dry_run:
