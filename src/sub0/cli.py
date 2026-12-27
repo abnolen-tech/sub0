@@ -168,9 +168,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Round-trip miles for --road-trip-plan (default: 420.0).",
     )
     parser.add_argument(
+        "--tailscale-gro-check",
+        action="store_true",
+        help="Verify PC 2 Tailscale UDP GRO forwarding systemd tuner in pc2_blueprint.py.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check).",
     )
     parser.add_argument(
         "--file",
@@ -1158,6 +1163,37 @@ def main(
                 f"vs 2006 Tundra 16 MPG=${gas_cost:.2f} | EV saves ${payload['ev_savings_usd']:.2f}"
             )
         return 0
+
+    if args.tailscale_gro_check:
+        sub0_root = Path(__file__).resolve().parents[3] / "Sub0"
+        if str(sub0_root) not in sys.path:
+            sys.path.insert(0, str(sub0_root))
+        from pc2_blueprint import build_pc2_provisioning_blueprint
+
+        bp = build_pc2_provisioning_blueprint(gpu_mode="dual_amd")
+        unit = str(bp.get("tailscale_udp_gro_service", ""))
+        checks = {
+            "rx_udp_gro_on": "rx-udp-gro-forwarding on" in unit,
+            "rx_gro_list_off": "rx-gro-list off" in unit,
+            "after_network_online": "After=network-online.target" in unit,
+            "oneshot_service": "Type=oneshot" in unit,
+        }
+        all_ok = all(checks.values())
+        payload = {
+            "schema": "zero_suite_tailscale_gro_v1",
+            "ok": all_ok,
+            "passed_count": sum(1 for v in checks.values() if v),
+            "total_count": len(checks),
+            "checks": checks,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(
+                f"PC2 TAILSCALE UDP GRO CHECK: {'PASS' if all_ok else 'FAIL'} "
+                f"({payload['passed_count']}/{payload['total_count']})"
+            )
+        return 0 if all_ok else 1
 
     if args.dry_run:
         summary = describe_agent_tree(root_agent, caps=caps)

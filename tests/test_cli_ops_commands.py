@@ -126,6 +126,16 @@ def test_cli_road_trip_plan_json(capsys):
     assert data["ev_savings_usd"] > 35.0
 
 
+def test_cli_tailscale_gro_check_json(capsys):
+    rc = main(["--tailscale-gro-check", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_tailscale_gro_v1"
+    assert data["ok"] is True
+    assert data["passed_count"] == data["total_count"]
+
+
+
 
 
 
