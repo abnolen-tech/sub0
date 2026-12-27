@@ -110,9 +110,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Print 2006 Tundra ownership & private-sale readiness summary (DRY_RUN, local SQLite).",
     )
     parser.add_argument(
+        "--fleet-matrix",
+        action="store_true",
+        help="Probe and print the Zero-Suite Beszel-style Fleet Node Matrix (state, latency, uptime).",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix).",
     )
     parser.add_argument(
         "--file",
@@ -794,6 +799,29 @@ def main(
                 f"Sale Readiness: {pkt.get('readiness_score_pct', 0)}% | Private Sale Only"
             )
             print(f"Open Recalls: {', '.join(pkt.get('open_recalls', [])) or 'None'}")
+        return 0
+
+    if args.fleet_matrix:
+        sub0_root = Path(__file__).resolve().parents[3] / "Sub0"
+        if str(sub0_root) not in sys.path:
+            sys.path.insert(0, str(sub0_root))
+        from fleet_nodes import build_fleet_nodes_payload
+
+        payload = build_fleet_nodes_payload()
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            nodes = payload.get("nodes", [])
+            print(
+                f"Zero-Suite Fleet Matrix ({payload.get('online_count', 0)}/{payload.get('live_target_count', 0)} live)"
+            )
+            for n in nodes:
+                lat = f"{n['latency_ms']}ms" if n.get("latency_ms") is not None else "n/a"
+                up = f"{n['uptime_pct']}%" if n.get("uptime_pct") is not None else "STAGED"
+                print(
+                    f"  - {n.get('name', ''):28s} {str(n.get('state', 'offline')).upper():8s} "
+                    f"up={up:6s} lat={lat:7s} {n.get('endpoint', '')}"
+                )
         return 0
 
     if args.dry_run:

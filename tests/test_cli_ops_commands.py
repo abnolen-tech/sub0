@@ -41,3 +41,14 @@ def test_cli_tundra_summary_json(capsys):
     assert "private_sale_packet" in data
     assert data["private_sale_packet"]["no_trade_in"] is True
     assert "analytics" in data
+
+
+def test_cli_fleet_matrix_json(capsys):
+    rc = main(["--fleet-matrix", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert "nodes" in data
+    assert len(data["nodes"]) >= 5
+    assert "online_count" in data
+    assert "live_target_count" in data
+
