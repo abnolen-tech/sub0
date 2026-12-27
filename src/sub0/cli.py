@@ -178,9 +178,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Print crisp 3-line Zero-Suite Morning Brief across HAOS, PC 2, Tundra, and EV Off-Peak.",
     )
     parser.add_argument(
+        "--rf-channel-check",
+        action="store_true",
+        help="Audit 2.4 GHz Wi-Fi, Zigbee, and Thread channel coexistence for overlap conflicts.",
+    )
+    parser.add_argument("--wifi-ch", type=int, default=1, help="2.4 GHz Wi-Fi channel (1, 6, or 11; default 1).")
+    parser.add_argument("--zigbee-ch", type=int, default=20, help="Zigbee IEEE 802.15.4 channel (11-26; default 20).")
+    parser.add_argument("--thread-ch", type=int, default=25, help="Thread IEEE 802.15.4 channel (11-26; default 25).")
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check).",
     )
     parser.add_argument(
         "--file",
@@ -1228,6 +1236,37 @@ def main(
             print(f"[1/3] HAOS 18.4: {'PASS' if payload['ok'] else 'FAIL'} ({payload['haos_packages_verified']} pkgs) | PC2 HDR={payload['pc2_hdr_mode']} GRO={payload['pc2_udp_gro_ready']}")
             print(f"[2/3] Vehicle0: 2006 Tundra Recall {payload['tundra_recall_watch']} watch | EV Off-Peak: {payload['ev_off_peak_window']}")
             print(f"[3/3] Invariants: {payload['safety']}")
+        return 0 if payload["ok"] else 1
+
+    if args.rf_channel_check:
+        wifi_ch = int(args.wifi_ch)
+        zb_ch = int(args.zigbee_ch)
+        th_ch = int(args.thread_ch)
+        wifi_overlap = {1: range(11, 15), 6: range(16, 20), 11: range(21, 25)}
+        conflicts: list[str] = []
+        if wifi_ch not in (1, 6, 11):
+            conflicts.append(f"Wi-Fi channel {wifi_ch} should be static 1, 6, or 11")
+        if zb_ch in wifi_overlap.get(wifi_ch, ()):
+            conflicts.append(f"Zigbee ch {zb_ch} overlaps Wi-Fi ch {wifi_ch}")
+        if th_ch in wifi_overlap.get(wifi_ch, ()):
+            conflicts.append(f"Thread ch {th_ch} overlaps Wi-Fi ch {wifi_ch}")
+        if zb_ch == th_ch:
+            conflicts.append(f"Zigbee and Thread both on ch {zb_ch}")
+        if zb_ch == 26:
+            conflicts.append("Zigbee ch 26 has reduced device compatibility")
+        payload = {
+            "schema": "zero_suite_rf_channel_check_v1",
+            "ok": len(conflicts) == 0,
+            "wifi_channel": wifi_ch,
+            "zigbee_channel": zb_ch,
+            "thread_channel": th_ch,
+            "conflicts": conflicts,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            st = "CLEAN" if payload["ok"] else f"CONFLICTS ({len(conflicts)})"
+            print(f"2.4GHz RF COEXISTENCE: {st} | Wi-Fi={wifi_ch} Zigbee={zb_ch} Thread={th_ch}")
         return 0 if payload["ok"] else 1
 
     if args.dry_run:

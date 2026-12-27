@@ -145,6 +145,21 @@ def test_cli_daily_brief_json(capsys):
     assert data["tundra_recall_watch"] == "26V748"
 
 
+def test_cli_rf_channel_check_clean_and_conflict(capsys):
+    rc_ok = main(["--rf-channel-check", "--wifi-ch", "1", "--zigbee-ch", "20", "--thread-ch", "25", "--json"])
+    assert rc_ok == 0
+    d_ok = json.loads(capsys.readouterr().out)
+    assert d_ok["ok"] is True
+    assert d_ok["conflicts"] == []
+
+    rc_bad = main(["--rf-channel-check", "--wifi-ch", "1", "--zigbee-ch", "11", "--thread-ch", "11", "--json"])
+    assert rc_bad == 1
+    d_bad = json.loads(capsys.readouterr().out)
+    assert d_bad["ok"] is False
+    assert len(d_bad["conflicts"]) >= 2
+
+
+
 
 
 
