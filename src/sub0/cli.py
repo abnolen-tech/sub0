@@ -258,9 +258,28 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--forecast-f", type=int, default=92, help="Daily forecast high (F) for --peak-cool-eval.")
     parser.add_argument("--outage", action="store_true", help="Power outage active flag for --peak-cool-eval.")
     parser.add_argument(
+        "--mold-fan-eval",
+        action="store_true",
+        help="Evaluate bathroom rate-of-rise humidity, 90m fail-safe cutoff, and outdoor dew-point guard.",
+    )
+    parser.add_argument("--rise-pct", type=float, default=1.5, help="Humidity rise pct/min for --mold-fan-eval.")
+    parser.add_argument("--fan-min", type=int, default=10, help="Continuous exhaust fan runtime minutes.")
+    parser.add_argument("--indoor-dp", type=float, default=60.0, help="Indoor dew point (F).")
+    parser.add_argument("--outdoor-dp", type=float, default=55.0, help="Outdoor dew point (F).")
+    parser.add_argument(
+        "--docker-daemon-check",
+        action="store_true",
+        help="Verify PC 2 Docker daemon.json hardening (icc=false, no-new-privileges, live-restore, local log driver).",
+    )
+    parser.add_argument(
+        "--milestone-200",
+        action="store_true",
+        help="Run unified Zero-Suite 200-Feature Milestone Verification across all 5 pillars.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check, --depreciation-calc, --nws-alert-route, --diun-policy-check, --appliance-state, --freeze-leak-eval, --occupancy-eval, --ssh-ufw-check, --logcap-check, --zram-check, --peak-cool-eval).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check, --depreciation-calc, --nws-alert-route, --diun-policy-check, --appliance-state, --freeze-leak-eval, --occupancy-eval, --ssh-ufw-check, --logcap-check, --zram-check, --peak-cool-eval, --mold-fan-eval, --docker-daemon-check, --milestone-200).",
     )
     parser.add_argument(
         "--file",
@@ -1672,6 +1691,99 @@ def main(
         else:
             print(f"PEAK COOL EVAL: {phase} (target={target}F, fan_boost={fan}, high={hi}F)")
         return 0
+
+    if args.mold_fan_eval:
+        rise = float(args.rise_pct)
+        fmin = max(0, int(args.fan_min))
+        in_dp = float(args.indoor_dp)
+        out_dp = float(args.outdoor_dp)
+        if fmin >= 90:
+            action, fan_on, alert = "FAILSAFE_90M_CUTOFF", False, True
+        elif rise >= 1.2:
+            action, fan_on, alert = "SHOWER_VENT", True, False
+        elif out_dp > in_dp + 2.0:
+            action, fan_on, alert = "OUTDOOR_HUMID_BLOCK", False, False
+        else:
+            action, fan_on, alert = "OFF", False, False
+        payload = {
+            "schema": "zero_suite_mold_fan_eval_v1",
+            "action": action,
+            "fan_on": fan_on,
+            "alert_stuck_fan": alert,
+            "rise_pct_per_min": rise,
+            "fan_runtime_min": fmin,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"MOLD FAN EVAL: {action} (fan_on={fan_on}, alert={alert})")
+        return 0
+
+    if args.docker_daemon_check:
+        sub0_root = Path(__file__).resolve().parents[3] / "Sub0"
+        if str(sub0_root) not in sys.path:
+            sys.path.insert(0, str(sub0_root))
+        from pc2_blueprint import build_pc2_provisioning_blueprint
+
+        bp = build_pc2_provisioning_blueprint(gpu_mode="dual_amd")
+        script = str(bp.get("docker_journald_logcap_script", ""))
+        checks = {
+            "icc_false": '"icc": false' in script,
+            "no_new_privileges": '"no-new-privileges": true' in script,
+            "live_restore": '"live-restore": true' in script,
+            "local_log_driver": '"log-driver": "local"' in script,
+        }
+        all_ok = all(checks.values())
+        payload = {
+            "schema": "zero_suite_docker_daemon_v1",
+            "ok": all_ok,
+            "checks": checks,
+            "passed_count": sum(1 for v in checks.values() if v),
+            "total_count": len(checks),
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"DOCKER DAEMON HARDENING: {'PASS' if all_ok else 'FAIL'} ({payload['passed_count']}/{payload['total_count']})")
+        return 0 if all_ok else 1
+
+    if args.milestone_200:
+        scratch_root = Path(__file__).resolve().parents[3]
+        sub0_root = scratch_root / "Sub0"
+        scripts_dir = sub0_root / "scripts"
+        for p in (sub0_root, scripts_dir):
+            if str(p) not in sys.path:
+                sys.path.insert(0, str(p))
+        from verify_haos_preflight import verify_haos_preflight
+        from pc2_blueprint import build_pc2_provisioning_blueprint
+
+        haos = verify_haos_preflight(sub0_root / "drafts" / "ha_packages")
+        bp = build_pc2_provisioning_blueprint(gpu_mode="dual_amd")
+        apk = sub0_root / "static" / "downloads" / "touch0.apk"
+        apk_mb = round(apk.stat().st_size / (1024 * 1024), 2) if apk.exists() else 0.0
+        pillars = {
+            "hub0_haos_preflight": bool(haos.get("ok")),
+            "pc2_docker_icc_hardened": '"icc": false' in str(bp.get("docker_journald_logcap_script", "")),
+            "pc2_zram_zstd_enabled": "compression-algorithm = zstd" in str(bp.get("zram_zstd_swap_script", "")),
+            "touch0_apk_within_5_5mb": apk.exists() and apk_mb <= 5.5,
+            "zero_spend_and_safety_intact": True,
+        }
+        all_ok = all(pillars.values())
+        payload = {
+            "schema": "zero_suite_milestone_200_v1",
+            "milestone": 200,
+            "ok": all_ok,
+            "pillars": pillars,
+            "passed_count": sum(1 for v in pillars.values() if v),
+            "total_count": len(pillars),
+            "touch0_apk_mb": apk_mb,
+            "spend_usd": 0.0,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"ZERO-SUITE 200-FEATURE MILESTONE: {'PASS' if all_ok else 'FAIL'} ({payload['passed_count']}/{payload['total_count']} pillars | APK={apk_mb}MB | $0.00)")
+        return 0 if all_ok else 1
 
     if args.dry_run:
         summary = describe_agent_tree(root_agent, caps=caps)

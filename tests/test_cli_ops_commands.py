@@ -278,6 +278,40 @@ def test_cli_peak_cool_eval_json(capsys):
     assert d2["ceiling_fan_boost"] is True
 
 
+def test_cli_mold_fan_eval_json(capsys):
+    rc1 = main(["--mold-fan-eval", "--rise-pct", "1.8", "--fan-min", "5", "--json"])
+    assert rc1 == 0
+    d1 = json.loads(capsys.readouterr().out)
+    assert d1["action"] == "SHOWER_VENT"
+    assert d1["fan_on"] is True
+
+    rc2 = main(["--mold-fan-eval", "--rise-pct", "0.1", "--fan-min", "95", "--json"])
+    assert rc2 == 0
+    d2 = json.loads(capsys.readouterr().out)
+    assert d2["action"] == "FAILSAFE_90M_CUTOFF"
+    assert d2["alert_stuck_fan"] is True
+
+
+def test_cli_docker_daemon_check_json(capsys):
+    rc = main(["--docker-daemon-check", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_docker_daemon_v1"
+    assert data["ok"] is True
+    assert data["passed_count"] == 4
+
+
+def test_cli_milestone_200_json(capsys):
+    rc = main(["--milestone-200", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_milestone_200_v1"
+    assert data["milestone"] == 200
+    assert data["ok"] is True
+    assert data["passed_count"] == 5
+    assert data["spend_usd"] == 0.0
+
+
 
 
 
