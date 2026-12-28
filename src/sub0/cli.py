@@ -250,9 +250,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Verify PC 2 systemd-zram-generator zstd swap & swappiness=60 NVMe TBW protection in pc2_blueprint.py.",
     )
     parser.add_argument(
+        "--peak-cool-eval",
+        action="store_true",
+        help="Evaluate ecobee3 Summer Pre-Cool -> Peak Coast -> Restore phase by hour and forecast high.",
+    )
+    parser.add_argument("--hour", type=int, default=13, help="Current local hour (0-23) for --peak-cool-eval.")
+    parser.add_argument("--forecast-f", type=int, default=92, help="Daily forecast high (F) for --peak-cool-eval.")
+    parser.add_argument("--outage", action="store_true", help="Power outage active flag for --peak-cool-eval.")
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check, --depreciation-calc, --nws-alert-route, --diun-policy-check, --appliance-state, --freeze-leak-eval, --occupancy-eval, --ssh-ufw-check, --logcap-check, --zram-check).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check, --depreciation-calc, --nws-alert-route, --diun-policy-check, --appliance-state, --freeze-leak-eval, --occupancy-eval, --ssh-ufw-check, --logcap-check, --zram-check, --peak-cool-eval).",
     )
     parser.add_argument(
         "--file",
@@ -1637,6 +1645,33 @@ def main(
         else:
             print(f"PC2 ZRAM ZSTD CHECK: {'PASS' if all_ok else 'FAIL'} ({payload['passed_count']}/{payload['total_count']})")
         return 0 if all_ok else 1
+
+    if args.peak_cool_eval:
+        hr = max(0, min(23, int(args.hour)))
+        hi = int(args.forecast_f)
+        outage = bool(args.outage)
+        if outage:
+            phase, target, fan = "OUTAGE_BYPASS", 76, False
+        elif hr == 13 and hi >= 85:
+            phase, target, fan = "PRE_COOL", (66 if hi >= 95 else 68), False
+        elif 14 <= hr < 19 and hi >= 85:
+            phase, target, fan = "PEAK_COAST", 78, True
+        else:
+            phase, target, fan = "NORMAL_RESTORE", 72, False
+        payload = {
+            "schema": "zero_suite_peak_cool_eval_v1",
+            "hour": hr,
+            "forecast_high_f": hi,
+            "power_outage": outage,
+            "phase": phase,
+            "target_cool_f": target,
+            "ceiling_fan_boost": fan,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"PEAK COOL EVAL: {phase} (target={target}F, fan_boost={fan}, high={hi}F)")
+        return 0
 
     if args.dry_run:
         summary = describe_agent_tree(root_agent, caps=caps)

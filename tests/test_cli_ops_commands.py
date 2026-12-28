@@ -264,6 +264,20 @@ def test_cli_zram_check_json(capsys):
     assert data["nvme_tbw_protected"] is True
 
 
+def test_cli_peak_cool_eval_json(capsys):
+    rc1 = main(["--peak-cool-eval", "--hour", "13", "--forecast-f", "96", "--json"])
+    assert rc1 == 0
+    d1 = json.loads(capsys.readouterr().out)
+    assert d1["phase"] == "PRE_COOL"
+    assert d1["target_cool_f"] == 66
+
+    rc2 = main(["--peak-cool-eval", "--hour", "16", "--forecast-f", "92", "--json"])
+    assert rc2 == 0
+    d2 = json.loads(capsys.readouterr().out)
+    assert d2["phase"] == "PEAK_COAST"
+    assert d2["ceiling_fan_boost"] is True
+
+
 
 
 
