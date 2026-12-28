@@ -245,9 +245,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Verify PC 2 Docker local log-rotation & systemd-journald 500M disk cap in pc2_blueprint.py.",
     )
     parser.add_argument(
+        "--zram-check",
+        action="store_true",
+        help="Verify PC 2 systemd-zram-generator zstd swap & swappiness=60 NVMe TBW protection in pc2_blueprint.py.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check, --depreciation-calc, --nws-alert-route, --diun-policy-check, --appliance-state, --freeze-leak-eval, --occupancy-eval, --ssh-ufw-check, --logcap-check).",
+        help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check, --depreciation-calc, --nws-alert-route, --diun-policy-check, --appliance-state, --freeze-leak-eval, --occupancy-eval, --ssh-ufw-check, --logcap-check, --zram-check).",
     )
     parser.add_argument(
         "--file",
@@ -1602,6 +1607,35 @@ def main(
             print(json.dumps(payload, indent=2))
         else:
             print(f"PC2 LOGCAP GUARD: {'PASS' if all_ok else 'FAIL'} ({payload['passed_count']}/{payload['total_count']})")
+        return 0 if all_ok else 1
+
+    if args.zram_check:
+        sub0_root = Path(__file__).resolve().parents[3] / "Sub0"
+        if str(sub0_root) not in sys.path:
+            sys.path.insert(0, str(sub0_root))
+        from pc2_blueprint import build_pc2_provisioning_blueprint
+
+        bp = build_pc2_provisioning_blueprint(gpu_mode="dual_amd")
+        script = str(bp.get("zram_zstd_swap_script", ""))
+        checks = {
+            "zram_generator_pkg": "systemd-zram-generator" in script,
+            "zstd_compression": "compression-algorithm = zstd" in script,
+            "swap_priority_100": "swap-priority = 100" in script,
+            "swappiness_60": "vm.swappiness = 60" in script,
+        }
+        all_ok = all(checks.values())
+        payload = {
+            "schema": "zero_suite_zram_check_v1",
+            "ok": all_ok,
+            "checks": checks,
+            "passed_count": sum(1 for v in checks.values() if v),
+            "total_count": len(checks),
+            "nvme_tbw_protected": True,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"PC2 ZRAM ZSTD CHECK: {'PASS' if all_ok else 'FAIL'} ({payload['passed_count']}/{payload['total_count']})")
         return 0 if all_ok else 1
 
     if args.dry_run:

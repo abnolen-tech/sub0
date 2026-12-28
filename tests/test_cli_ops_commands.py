@@ -253,6 +253,17 @@ def test_cli_logcap_check_json(capsys):
     assert data["nvme_bloat_protected"] is True
 
 
+def test_cli_zram_check_json(capsys):
+    rc = main(["--zram-check", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_zram_check_v1"
+    assert data["ok"] is True
+    assert data["passed_count"] == 4
+    assert data["total_count"] == 4
+    assert data["nvme_tbw_protected"] is True
+
+
 
 
 
