@@ -231,6 +231,17 @@ def test_cli_occupancy_eval_guest_and_away(capsys):
     assert d2["allow_away_routines"] is True
 
 
+def test_cli_ssh_ufw_check_json(capsys):
+    rc = main(["--ssh-ufw-check", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema"] == "zero_suite_ssh_ufw_check_v1"
+    assert data["ok"] is True
+    assert data["passed_count"] == 4
+    assert data["total_count"] == 4
+    assert data["tailscale_only_ingress"] is True
+
+
 
 
 
