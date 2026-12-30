@@ -61,6 +61,23 @@ FREE_GROQ_MODELS: frozenset[str] = frozenset(
 
 FREE_LOCAL_QWEN4_MODELS: frozenset[str] = frozenset({"openai/qwen4-7900xtx"})
 
+# Dec 2026 free-tier API cleanup:
+# - GitHub Models was shut down in Jul 2026 and must never be configured or routed.
+# - Groq free-tier ceilings tightened Dec 14, 2026 (10 RPM / 100 RPD, 8K TPM / 200K TPD).
+RETIRED_PROVIDERS: frozenset[str] = frozenset(
+    {
+        "github_models",
+        "github-models",
+        "github",
+        "models.inference.ai.azure.com",
+    }
+)
+RETIRED_MODEL_PREFIXES: tuple[str, ...] = ("github/", "github_models/", "github-models/")
+GROQ_FREE_RPM = 10
+GROQ_FREE_RPD = 100
+GROQ_FREE_TPM = 8_000
+GROQ_FREE_TPD = 200_000
+
 ALLOWED_OLLAMA_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
 
 _RFC1918_NETWORKS: tuple[ipaddress.IPv4Network, ...] = (
@@ -275,6 +292,18 @@ def normalize_ollama_model(raw_model: str) -> str:
     return f"ollama_chat/{clean}"
 
 
+def is_retired_provider(identifier: str | None) -> bool:
+    """Return True if a provider name, model slug, or URL refers to a retired service (e.g., GitHub Models)."""
+    clean = (identifier or "").strip().lower()
+    if not clean:
+        return False
+    if clean in RETIRED_PROVIDERS:
+        return True
+    if any(clean.startswith(prefix) for prefix in RETIRED_MODEL_PREFIXES):
+        return True
+    return "models.inference.ai.azure.com" in clean or "github_models" in clean or "github-models" in clean
+
+
 def validate_model(
     model: str,
     *,
@@ -288,6 +317,11 @@ def validate_model(
     clean = (model or "").strip()
     if not clean:
         raise PaidModelBlockedError("Empty model identifier is not allowed.")
+
+    if is_retired_provider(clean):
+        raise UntrustedProviderError(
+            f"Provider/model '{clean}' is retired (GitHub Models shut down Jul 2026) and blocked."
+        )
 
     _check_paid_patterns(clean)
 

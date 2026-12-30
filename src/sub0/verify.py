@@ -201,14 +201,21 @@ def build_privacy_tagged_routing_table(
     *,
     privacy_tag: str = "public",
 ) -> dict:
-    """Route private/home/car/pii tasks strictly on-box; shift public tasks safely (IDEA-029)."""
-    tag = (privacy_tag or "public").strip().lower()
-    is_private = tag in ("private", "home", "car", "pii")
+    """Route private/home/car/pii tasks strictly on-box; shift green/public tasks safely (IDEA-029)."""
+    tag = (privacy_tag or "private").strip().lower()
+    is_green = tag in ("green", "public", "non_private")
+    is_private = not is_green
+    sanitized_health = {
+        k: v
+        for k, v in provider_health.items()
+        if "github" not in str(k).lower() and "models.inference.ai.azure.com" not in str(k).lower()
+    }
     order = ("qwen4_local", "ollama_local") if is_private else ("qwen4_local", "groq_fast", "openrouter_free", "gemini_free")
-    selected = next((p for p in order if provider_health.get(p)), None)
+    selected = next((p for p in order if sanitized_health.get(p)), None)
     return {
         "privacy_tag": tag,
-        "cloud_allowed": not is_private,
+        "cloud_allowed": is_green,
+        "google_ai_studio_allowed": is_green,
         "selected": selected,
         "action": "dispatch" if selected else ("queue_until_local_recovers" if is_private else "all_providers_down"),
         "candidates": list(order),
@@ -247,6 +254,7 @@ def audit_zero_cost_architecture_drift(file_snippets: dict[str, str]) -> dict:
         ("paid_openai_cloud", re.compile(r"api\.openai\.com")),
         ("hardcoded_secret", re.compile(r"\b(?:sk-proj-|AIzaSy)[A-Za-z0-9_\-]{8,}")),
         ("vertex_billing", re.compile(r"GOOGLE_GENAI_USE_VERTEXAI\s*=\s*['\"]?TRUE", re.IGNORECASE)),
+        ("retired_github_models", re.compile(r"models\.inference\.ai\.azure\.com|\bgithub[-_]?models\b", re.IGNORECASE)),
     )
     for path, content in (file_snippets or {}).items():
         for rule, pat in checks:

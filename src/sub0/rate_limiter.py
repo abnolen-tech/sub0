@@ -14,8 +14,19 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 from urllib.parse import urlparse
 
+from sub0.privacy import enforce_google_ai_studio_privacy
+
 OPENROUTER_FREE_RPM = 20
 OPENROUTER_FREE_RPD = 50
+# Groq free-tier ceilings effective Dec 14, 2026
+GROQ_FREE_RPM = 10
+GROQ_FREE_RPD = 100
+GROQ_FREE_TPM = 8_000
+GROQ_FREE_TPD = 200_000
+GROQ_FREE_MODEL_ID = "groq/openai/gpt-oss-20b"
+GROQ_FREE_CONTEXT_WINDOW = 32768
+GOOGLE_AI_STUDIO_FREE_MODEL_ID = "gemini-2.5-flash"
+GOOGLE_AI_STUDIO_FREE_CONTEXT_WINDOW = 131072
 QWEN4_DEFAULT_BASE_URL = "http://127.0.0.1:8080/v1"
 QWEN4_DEFAULT_HEALTH_URL = "http://127.0.0.1:8080/health"
 QWEN4_HEALTH_TIMEOUT_SEC = 0.5
@@ -30,6 +41,34 @@ DEFAULT_COOLDOWN_TIME_SEC = 30.0
 _PAID_MODEL_GUARD_RE = re.compile(
     r"(gemini-4-neon|(^|[-_/])(pro|ultra|gpt-4[a-z0-9.]*|gpt-5[a-z0-9.]*|o1|o3|o4|claude)($|[-_/])|imagen|veo|argon|carbon)",
     re.IGNORECASE,
+)
+_RETIRED_PROVIDER_GUARD_RE = re.compile(
+    r"(^|[-_/])github[-_]?models?($|[-_/])|models\.inference\.ai\.azure\.com",
+    re.IGNORECASE,
+)
+_ALLOWED_GOOGLE_AI_STUDIO_FREE_MODELS: frozenset[str] = frozenset(
+    {
+        "gemini-4-hydrogen",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
+        "gemini-2.0-flash-lite",
+        "gemma-3-27b-it",
+        "gemma-3-12b-it",
+        "gemma-3-4b-it",
+    }
+)
+_ALLOWED_GROQ_FREE_MODELS: frozenset[str] = frozenset(
+    {
+        "openai/gpt-oss-20b",
+        "openai/gpt-oss-120b",
+        "qwen/qwen3.8-27b",
+        "llama-3.3-70b-versatile",
+        "meta-llama/llama-4-scout-17b-16e-instruct",
+        "qwen/qwen3-32b",
+        "gemma2-9b-it",
+        "deepseek-r1-distill-llama-70b",
+    }
 )
 
 
@@ -116,6 +155,119 @@ class OpenRouterFreeRateLimiter:
                 "rpm_limit": self.rpm_limit,
                 "rpd_used": len(self._day_hits),
                 "rpd_limit": self.rpd_limit,
+                "succeeded_calls": self._succeeded_calls,
+                "failed_calls": self._failed_calls,
+            }
+
+
+class GroqFreeRateLimiter:
+    """Thread-safe Groq Dec 14, 2026 free-tier limiter (10 RPM / 100 RPD, 8K TPM / 200K TPD)."""
+
+    def __init__(
+        self,
+        *,
+        rpm_limit: int = GROQ_FREE_RPM,
+        rpd_limit: int = GROQ_FREE_RPD,
+        tpm_limit: int = GROQ_FREE_TPM,
+        tpd_limit: int = GROQ_FREE_TPD,
+        now_fn: Callable[[], float] = time.time,
+    ) -> None:
+        self.rpm_limit = max(1, int(rpm_limit))
+        self.rpd_limit = max(1, int(rpd_limit))
+        self.tpm_limit = max(1, int(tpm_limit))
+        self.tpd_limit = max(1, int(tpd_limit))
+        self._now = now_fn
+        self._lock = threading.Lock()
+        self._minute_hits: collections.deque[tuple[float, int]] = collections.deque()
+        self._day_hits: collections.deque[tuple[float, int]] = collections.deque()
+        self._failed_calls = 0
+        self._succeeded_calls = 0
+
+    def _prune(self, now: float) -> None:
+        while self._minute_hits and (now - self._minute_hits[0][0]) >= 60.0:
+            self._minute_hits.popleft()
+        while self._day_hits and (now - self._day_hits[0][0]) >= 86400.0:
+            self._day_hits.popleft()
+
+    def _used_tokens(self) -> tuple[int, int]:
+        tpm = sum(tok for _, tok in self._minute_hits)
+        tpd = sum(tok for _, tok in self._day_hits)
+        return tpm, tpd
+
+    def acquire(self, *, estimated_tokens: int = 0) -> RateLimitDecision:
+        """Reserve a Groq free-tier request + token slot (counts both succeeded and failed calls)."""
+        tokens = max(0, int(estimated_tokens))
+        now = self._now()
+        with self._lock:
+            self._prune(now)
+            tpm_used, tpd_used = self._used_tokens()
+            if len(self._day_hits) >= self.rpd_limit:
+                retry_after = max(0.1, 86400.0 - (now - self._day_hits[0][0]))
+                return RateLimitDecision(
+                    allowed=False,
+                    reason="groq_rpd_exceeded",
+                    rpm_used=len(self._minute_hits),
+                    rpd_used=len(self._day_hits),
+                    retry_after_sec=round(retry_after, 2),
+                )
+            if len(self._minute_hits) >= self.rpm_limit:
+                retry_after = max(0.1, 60.0 - (now - self._minute_hits[0][0]))
+                return RateLimitDecision(
+                    allowed=False,
+                    reason="groq_rpm_exceeded",
+                    rpm_used=len(self._minute_hits),
+                    rpd_used=len(self._day_hits),
+                    retry_after_sec=round(retry_after, 2),
+                )
+            if tokens > 0 and (tpd_used + tokens) > self.tpd_limit:
+                retry_after = max(0.1, 86400.0 - (now - self._day_hits[0][0])) if self._day_hits else 60.0
+                return RateLimitDecision(
+                    allowed=False,
+                    reason="groq_tpd_exceeded",
+                    rpm_used=len(self._minute_hits),
+                    rpd_used=len(self._day_hits),
+                    retry_after_sec=round(retry_after, 2),
+                )
+            if tokens > 0 and (tpm_used + tokens) > self.tpm_limit:
+                retry_after = max(0.1, 60.0 - (now - self._minute_hits[0][0])) if self._minute_hits else 60.0
+                return RateLimitDecision(
+                    allowed=False,
+                    reason="groq_tpm_exceeded",
+                    rpm_used=len(self._minute_hits),
+                    rpd_used=len(self._day_hits),
+                    retry_after_sec=round(retry_after, 2),
+                )
+            self._minute_hits.append((now, tokens))
+            self._day_hits.append((now, tokens))
+            return RateLimitDecision(
+                allowed=True,
+                reason="ok",
+                rpm_used=len(self._minute_hits),
+                rpd_used=len(self._day_hits),
+                retry_after_sec=0.0,
+            )
+
+    def record_outcome(self, *, ok: bool) -> None:
+        with self._lock:
+            if ok:
+                self._succeeded_calls += 1
+            else:
+                self._failed_calls += 1
+
+    def stats(self) -> dict[str, int]:
+        now = self._now()
+        with self._lock:
+            self._prune(now)
+            tpm_used, tpd_used = self._used_tokens()
+            return {
+                "rpm_used": len(self._minute_hits),
+                "rpm_limit": self.rpm_limit,
+                "rpd_used": len(self._day_hits),
+                "rpd_limit": self.rpd_limit,
+                "tpm_used": tpm_used,
+                "tpm_limit": self.tpm_limit,
+                "tpd_used": tpd_used,
+                "tpd_limit": self.tpd_limit,
                 "succeeded_calls": self._succeeded_calls,
                 "failed_calls": self._failed_calls,
             }
@@ -316,6 +468,14 @@ class DeploymentEndpoint:
             raise ValueError("DeploymentEndpoint.name cannot be empty.")
         if float(self.cost_per_call_usd) != 0.0:
             raise ValueError(f"Deployment {self.name!r} violates $0.00 spend policy (cost={self.cost_per_call_usd}).")
+        if _RETIRED_PROVIDER_GUARD_RE.search(self.name) or _RETIRED_PROVIDER_GUARD_RE.search(self.model):
+            raise ValueError(
+                f"Deployment {self.name!r} uses retired provider GitHub Models (shut down Jul 2026)."
+            )
+        if self.base_url and _RETIRED_PROVIDER_GUARD_RE.search(self.base_url):
+            raise ValueError(
+                f"Deployment {self.name!r} base_url targets retired GitHub Models endpoint: {self.base_url!r}."
+            )
         if _PAID_MODEL_GUARD_RE.search(self.model):
             raise ValueError(f"Deployment {self.name!r} uses blocked paid model pattern: {self.model!r}.")
         if self.is_local:
@@ -328,9 +488,13 @@ class DeploymentEndpoint:
                     f"Local deployment {self.name!r} health_url must be loopback, got {self.health_url!r}."
                 )
         else:
-            if self.model != OPENROUTER_FREE_MODEL_ID and not self.model.endswith(":free"):
+            is_openrouter_free = self.model == OPENROUTER_FREE_MODEL_ID or self.model.endswith(":free")
+            is_groq_free = self.model.startswith("groq/") and self.model.removeprefix("groq/") in _ALLOWED_GROQ_FREE_MODELS
+            gemini_norm = self.model.removeprefix("gemini/").removeprefix("google/")
+            is_google_free = gemini_norm in _ALLOWED_GOOGLE_AI_STUDIO_FREE_MODELS
+            if not (is_openrouter_free or is_groq_free or is_google_free):
                 raise ValueError(
-                    f"Cloud fallback deployment {self.name!r} must be a verified ':free' model, got {self.model!r}."
+                    f"Cloud fallback deployment {self.name!r} must be a verified ':free' or $0.00 allowlisted model, got {self.model!r}."
                 )
         if self.context_window <= 0 or self.max_output_tokens <= 0:
             raise ValueError("context_window and max_output_tokens must be positive integers.")
@@ -528,6 +692,48 @@ def default_openrouter_free_endpoint(
     )
 
 
+def default_groq_free_endpoint(
+    *,
+    allowed_fails: int = DEFAULT_ALLOWED_FAILS,
+    cooldown_time: float = DEFAULT_COOLDOWN_TIME_SEC,
+    context_window: int = GROQ_FREE_CONTEXT_WINDOW,
+) -> DeploymentEndpoint:
+    return DeploymentEndpoint(
+        name="groq_free",
+        model=GROQ_FREE_MODEL_ID,
+        base_url="https://api.groq.com/openai/v1",
+        health_url=None,
+        context_window=context_window,
+        max_output_tokens=4096,
+        is_local=False,
+        cost_per_call_usd=0.0,
+        allowed_fails=allowed_fails,
+        cooldown_time=cooldown_time,
+        priority=5,
+    )
+
+
+def default_google_ai_studio_free_endpoint(
+    *,
+    allowed_fails: int = DEFAULT_ALLOWED_FAILS,
+    cooldown_time: float = DEFAULT_COOLDOWN_TIME_SEC,
+    context_window: int = GOOGLE_AI_STUDIO_FREE_CONTEXT_WINDOW,
+) -> DeploymentEndpoint:
+    return DeploymentEndpoint(
+        name="google_ai_studio_free",
+        model=GOOGLE_AI_STUDIO_FREE_MODEL_ID,
+        base_url="https://generativelanguage.googleapis.com/v1beta",
+        health_url=None,
+        context_window=context_window,
+        max_output_tokens=8192,
+        is_local=False,
+        cost_per_call_usd=0.0,
+        allowed_fails=allowed_fails,
+        cooldown_time=cooldown_time,
+        priority=15,
+    )
+
+
 def _classify_error_kind(exc: BaseException) -> str:
     msg = f"{type(exc).__name__} {exc}".lower()
     if "context" in msg and ("length" in msg or "window" in msg or "overflow" in msg or "token" in msg):
@@ -561,6 +767,7 @@ class LocalFirstRouterV5:
         enable_pre_call_checks: bool = True,
         context_window_fallbacks: Mapping[str, list[str]] | None = None,
         openrouter_limiter: OpenRouterFreeRateLimiter | None = None,
+        groq_limiter: GroqFreeRateLimiter | None = None,
         qwen4_health_fn: Callable[[], bool] | None = None,
         now_fn: Callable[[], float] = time.monotonic,
         env: Mapping[str, str] | None = None,
@@ -595,6 +802,7 @@ class LocalFirstRouterV5:
             else {"local_qwen4": ["openrouter_free"]}
         )
         self.openrouter_limiter = openrouter_limiter or OpenRouterFreeRateLimiter()
+        self.groq_limiter = groq_limiter or GroqFreeRateLimiter()
         self._qwen4_health = qwen4_health_fn or (
             lambda: probe_local_qwen4_health(
                 health_url=QWEN4_DEFAULT_HEALTH_URL,
@@ -610,6 +818,19 @@ class LocalFirstRouterV5:
         parts = {p.strip().lower() for p in raw.split(",") if p.strip()}
         return {"127.0.0.1", "localhost"}.issubset(parts)
 
+    @staticmethod
+    def _deployment_kind(dep: DeploymentEndpoint) -> str:
+        if dep.is_local:
+            return "local"
+        low_name = dep.name.lower()
+        low_model = dep.model.lower()
+        if low_model.startswith("groq/") or "groq" in low_name:
+            return "groq"
+        gemini_norm = low_model.removeprefix("gemini/").removeprefix("google/")
+        if gemini_norm in _ALLOWED_GOOGLE_AI_STUDIO_FREE_MODELS or "google" in low_name or "gemini" in low_name:
+            return "google_ai_studio"
+        return "openrouter"
+
     def pre_call_check(
         self,
         deployment_name: str,
@@ -618,6 +839,8 @@ class LocalFirstRouterV5:
         max_output_tokens: int = 1024,
         check_health: bool = True,
         require_no_proxy: bool = False,
+        prompt: str = "",
+        privacy_tag: str = "green",
     ) -> PreCallCheckResult:
         dep = self.deployments[deployment_name]
         needed = max(0, int(prompt_tokens)) + max(0, int(max_output_tokens))
@@ -679,31 +902,99 @@ class LocalFirstRouterV5:
                 )
 
         if not dep.is_local:
-            st = self.openrouter_limiter.stats()
-            if st["rpd_used"] >= st["rpd_limit"]:
-                return PreCallCheckResult(
-                    deployment=deployment_name,
-                    passed=False,
-                    reason="rpd_exceeded",
-                    estimated_input_tokens=prompt_tokens,
-                    requested_output_tokens=max_output_tokens,
-                    total_tokens_needed=needed,
-                    context_window=dep.context_window,
-                    health_ok=None,
-                    no_proxy_ok=True,
+            kind = self._deployment_kind(dep)
+            if kind == "google_ai_studio":
+                allowed_priv, priv_reason = enforce_google_ai_studio_privacy(
+                    prompt, privacy_tag=privacy_tag
                 )
-            if st["rpm_used"] >= st["rpm_limit"]:
-                return PreCallCheckResult(
-                    deployment=deployment_name,
-                    passed=False,
-                    reason="rpm_exceeded",
-                    estimated_input_tokens=prompt_tokens,
-                    requested_output_tokens=max_output_tokens,
-                    total_tokens_needed=needed,
-                    context_window=dep.context_window,
-                    health_ok=None,
-                    no_proxy_ok=True,
-                )
+                if not allowed_priv:
+                    return PreCallCheckResult(
+                        deployment=deployment_name,
+                        passed=False,
+                        reason=f"privacy_guard_blocked:{priv_reason}",
+                        estimated_input_tokens=prompt_tokens,
+                        requested_output_tokens=max_output_tokens,
+                        total_tokens_needed=needed,
+                        context_window=dep.context_window,
+                        health_ok=None,
+                        no_proxy_ok=True,
+                    )
+            elif kind == "groq":
+                gst = self.groq_limiter.stats()
+                if gst["rpd_used"] >= gst["rpd_limit"]:
+                    return PreCallCheckResult(
+                        deployment=deployment_name,
+                        passed=False,
+                        reason="groq_rpd_exceeded",
+                        estimated_input_tokens=prompt_tokens,
+                        requested_output_tokens=max_output_tokens,
+                        total_tokens_needed=needed,
+                        context_window=dep.context_window,
+                        health_ok=None,
+                        no_proxy_ok=True,
+                    )
+                if gst["rpm_used"] >= gst["rpm_limit"]:
+                    return PreCallCheckResult(
+                        deployment=deployment_name,
+                        passed=False,
+                        reason="groq_rpm_exceeded",
+                        estimated_input_tokens=prompt_tokens,
+                        requested_output_tokens=max_output_tokens,
+                        total_tokens_needed=needed,
+                        context_window=dep.context_window,
+                        health_ok=None,
+                        no_proxy_ok=True,
+                    )
+                if (gst["tpd_used"] + needed) > gst["tpd_limit"]:
+                    return PreCallCheckResult(
+                        deployment=deployment_name,
+                        passed=False,
+                        reason="groq_tpd_exceeded",
+                        estimated_input_tokens=prompt_tokens,
+                        requested_output_tokens=max_output_tokens,
+                        total_tokens_needed=needed,
+                        context_window=dep.context_window,
+                        health_ok=None,
+                        no_proxy_ok=True,
+                    )
+                if (gst["tpm_used"] + needed) > gst["tpm_limit"]:
+                    return PreCallCheckResult(
+                        deployment=deployment_name,
+                        passed=False,
+                        reason="groq_tpm_exceeded",
+                        estimated_input_tokens=prompt_tokens,
+                        requested_output_tokens=max_output_tokens,
+                        total_tokens_needed=needed,
+                        context_window=dep.context_window,
+                        health_ok=None,
+                        no_proxy_ok=True,
+                    )
+            else:
+                st = self.openrouter_limiter.stats()
+                if st["rpd_used"] >= st["rpd_limit"]:
+                    return PreCallCheckResult(
+                        deployment=deployment_name,
+                        passed=False,
+                        reason="rpd_exceeded",
+                        estimated_input_tokens=prompt_tokens,
+                        requested_output_tokens=max_output_tokens,
+                        total_tokens_needed=needed,
+                        context_window=dep.context_window,
+                        health_ok=None,
+                        no_proxy_ok=True,
+                    )
+                if st["rpm_used"] >= st["rpm_limit"]:
+                    return PreCallCheckResult(
+                        deployment=deployment_name,
+                        passed=False,
+                        reason="rpm_exceeded",
+                        estimated_input_tokens=prompt_tokens,
+                        requested_output_tokens=max_output_tokens,
+                        total_tokens_needed=needed,
+                        context_window=dep.context_window,
+                        health_ok=None,
+                        no_proxy_ok=True,
+                    )
 
         return PreCallCheckResult(
             deployment=deployment_name,
@@ -746,6 +1037,7 @@ class LocalFirstRouterV5:
         preferred_deployment: str | None = None,
         require_no_proxy: bool = False,
         claim_slot: bool = False,
+        privacy_tag: str = "green",
     ) -> RouteDecision:
         tok_in = _estimate_tokens_fast(prompt) if prompt_tokens is None else max(0, int(prompt_tokens))
         candidates = self._build_candidate_order(preferred_deployment)
@@ -782,6 +1074,8 @@ class LocalFirstRouterV5:
                     max_output_tokens=max_output_tokens,
                     check_health=dep.is_local,
                     require_no_proxy=require_no_proxy,
+                    prompt=prompt,
+                    privacy_tag=privacy_tag,
                 )
                 checks.append(chk)
                 if not chk.passed:
@@ -792,7 +1086,13 @@ class LocalFirstRouterV5:
                     continue
 
             if claim_slot and not dep.is_local:
-                acq = self.openrouter_limiter.acquire()
+                kind = self._deployment_kind(dep)
+                if kind == "groq":
+                    acq = self.groq_limiter.acquire(estimated_tokens=tok_in + max(0, int(max_output_tokens)))
+                elif kind == "openrouter":
+                    acq = self.openrouter_limiter.acquire()
+                else:
+                    acq = RateLimitDecision(allowed=True, reason="ok", rpm_used=0, rpd_used=0, retry_after_sec=0.0)
                 if not acq.allowed:
                     if idx == 0:
                         first_fail_reason = acq.reason
@@ -867,6 +1167,7 @@ class LocalFirstRouterV5:
         max_output_tokens: int = 1024,
         preferred_deployment: str | None = None,
         require_no_proxy: bool = False,
+        privacy_tag: str = "green",
     ) -> dict[str, Any]:
         """Execute prompt across local-first fallback chain with circuit tracking & $0.00 guard."""
         tok_in = _estimate_tokens_fast(prompt) if prompt_tokens is None else max(0, int(prompt_tokens))
@@ -893,6 +1194,8 @@ class LocalFirstRouterV5:
                     max_output_tokens=max_output_tokens,
                     check_health=dep.is_local,
                     require_no_proxy=require_no_proxy,
+                    prompt=prompt,
+                    privacy_tag=privacy_tag,
                 )
                 if not chk.passed:
                     if chk.reason == "context_window_exceeded" and name in self.context_window_fallbacks:
@@ -902,8 +1205,14 @@ class LocalFirstRouterV5:
                     attempts.append({"deployment": name, "skipped": chk.reason})
                     continue
 
+            dep_kind = self._deployment_kind(dep)
             if not dep.is_local:
-                acq = self.openrouter_limiter.acquire()
+                if dep_kind == "groq":
+                    acq = self.groq_limiter.acquire(estimated_tokens=tok_in + max(0, int(max_output_tokens)))
+                elif dep_kind == "openrouter":
+                    acq = self.openrouter_limiter.acquire()
+                else:
+                    acq = RateLimitDecision(allowed=True, reason="ok", rpm_used=0, rpd_used=0, retry_after_sec=0.0)
                 if not acq.allowed:
                     attempts.append({"deployment": name, "skipped": acq.reason})
                     continue
@@ -917,7 +1226,9 @@ class LocalFirstRouterV5:
             except Exception as exc:
                 kind = _classify_error_kind(exc)
                 new_state = tracker.record_failure(error_kind=kind, detail=str(exc))
-                if not dep.is_local:
+                if dep_kind == "groq":
+                    self.groq_limiter.record_outcome(ok=False)
+                elif dep_kind == "openrouter":
                     self.openrouter_limiter.record_outcome(ok=False)
                 if kind == "context_window" and name in self.context_window_fallbacks:
                     context_fallback = True
@@ -933,7 +1244,9 @@ class LocalFirstRouterV5:
                 continue
 
             tracker.record_success()
-            if not dep.is_local:
+            if dep_kind == "groq":
+                self.groq_limiter.record_outcome(ok=True)
+            elif dep_kind == "openrouter":
                 self.openrouter_limiter.record_outcome(ok=True)
             entry = {
                 "ok": True,
@@ -990,4 +1303,5 @@ class LocalFirstRouterV5:
                 for name, dep in self.deployments.items()
             },
             "openrouter_limiter": self.openrouter_limiter.stats(),
+            "groq_limiter": self.groq_limiter.stats(),
         }

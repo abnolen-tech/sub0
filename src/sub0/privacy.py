@@ -40,6 +40,29 @@ _SENSITIVITY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 _CLOSING_TAG_RE = re.compile(r"</\s*untrusted_data\s*>", re.IGNORECASE)
 
+GREEN_PRIVACY_TAGS: frozenset[str] = frozenset({"green", "public", "non_private"})
+
+
+def is_green_privacy_tag(privacy_tag: str | None) -> bool:
+    """Return True only when a prompt is explicitly tagged non-private/green."""
+    if not privacy_tag:
+        return False
+    return privacy_tag.strip().lower() in GREEN_PRIVACY_TAGS
+
+
+def enforce_google_ai_studio_privacy(
+    prompt: str,
+    *,
+    privacy_tag: str | None = None,
+) -> tuple[bool, str]:
+    """Fail-closed guard: unpaid Google AI Studio tier accepts ONLY green/non-private prompts."""
+    if not is_green_privacy_tag(privacy_tag):
+        return False, f"privacy_tag_not_green:{(privacy_tag or 'unspecified').strip().lower()}"
+    report = scan_sensitivity(prompt)
+    if report.is_sensitive:
+        return False, f"sensitive_content_detected:{report.format_notice()}"
+    return True, "ok"
+
 
 @dataclass(frozen=True)
 class SensitivityReport:
