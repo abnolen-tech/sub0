@@ -1,21 +1,20 @@
-"""Smoke tests for scripts/zero_suite_doctor.py."""
+"""Tests for zero-cost-orchestrator --zero-suite-doctor CLI."""
 
 from __future__ import annotations
 
-import importlib.util
-from pathlib import Path
+import json
 
-ROOT = Path(__file__).resolve().parent.parent
-SPEC = importlib.util.spec_from_file_location("zero_suite_doctor", ROOT / "scripts" / "zero_suite_doctor.py")
-assert SPEC and SPEC.loader
-DOCTOR = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(DOCTOR)
+from sub0.cli import main
 
 
-def test_doctor_report_schema_and_spend_cap() -> None:
-    report = DOCTOR.run_doctor(include_validators=False)
-    assert "repos" in report and len(report["repos"]) == 6
-    assert "ports" in report and "mobile_kiosk_gateway" in report["ports"]
-    assert "qwen4_health_500ms" in report
-    assert report["brand_kit_ready"] is True
-    assert report["spend_cap_usd"] == 0.0
+def test_zero_suite_doctor_json_passes(capsys) -> None:
+    rc = main(["--zero-suite-doctor", "--json"])
+    out = capsys.readouterr().out
+    payload = json.loads(out)
+    assert rc == 0
+    assert payload["schema"] == "zero_suite_doctor_v1"
+    assert payload["ok"] is True
+    assert payload["spend_usd"] == 0.0
+    assert payload["checks"]["admin_mode_default_off"] is True
+    assert payload["checks"]["catastrophic_locks_enforced_403"] is True
+    assert payload["checks"]["vehicle0_dry_run_and_sc_cap"] is True

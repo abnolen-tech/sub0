@@ -277,6 +277,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Run unified Zero-Suite 200-Feature Milestone Verification across all 5 pillars.",
     )
     parser.add_argument(
+        "--zero-suite-doctor",
+        action="store_true",
+        help="Run unified Zero-Suite Doctor across Sub0, Touch0 dual-APK caps, Vehicle0 DRY_RUN, and Admin Mode guardrails.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Emit machine-readable JSON output for ops commands (--health-snapshot, --pc2-blueprint, --macros-list, --haos-preflight, --tundra-summary, --fleet-matrix, --full-audit, --pc2-hardening-check, --ev-charge-plan, --tundra-inspection, --borgmatic-check, --suite-scorecard, --road-trip-plan, --tailscale-gro-check, --daily-brief, --rf-channel-check, --nvme-smart-check, --depreciation-calc, --nws-alert-route, --diun-policy-check, --appliance-state, --freeze-leak-eval, --occupancy-eval, --ssh-ufw-check, --logcap-check, --zram-check, --peak-cool-eval, --mold-fan-eval, --docker-daemon-check, --milestone-200).",
@@ -1783,6 +1788,51 @@ def main(
             print(json.dumps(payload, indent=2))
         else:
             print(f"ZERO-SUITE 200-FEATURE MILESTONE: {'PASS' if all_ok else 'FAIL'} ({payload['passed_count']}/{payload['total_count']} pillars | APK={apk_mb}MB | $0.00)")
+        return 0 if all_ok else 1
+
+    if args.zero_suite_doctor:
+        scratch_root = Path(__file__).resolve().parents[3]
+        sub0_root = scratch_root / "Sub0"
+        v0_root = scratch_root / "Vehicle0"
+        for p in (sub0_root, sub0_root / "scripts", v0_root):
+            if str(p) not in sys.path:
+                sys.path.insert(0, str(p))
+        from admin_mode import AdminModeManager
+        from backup_and_digest import run_backup_and_integrity_verifier
+        from downloads_portal import APK_HARD_CAP_BYTES, load_downloads_manifest
+        from src.sc_otd_comparator import DRY_RUN as V0_DRY_RUN, SC_IMF_CAP_USD
+
+        dl = load_downloads_manifest(sub0_root / "static" / "downloads")
+        apks = dl.get("apks") or []
+        dual_apk_ok = len(apks) >= 2 and all(bool(a.get("within_cap")) and int(a.get("bytes") or 0) <= APK_HARD_CAP_BYTES for a in apks)
+        adm = AdminModeManager()
+        admin_default_off = not adm.is_enabled()
+        adm.set_mode(enabled=True, ttl_minutes=5)
+        lock_ok, lock_code, _, _ = adm.validate_ha_action(domain="lock", service="unlock", entity_id="lock.front_door")
+        plug_ok, plug_code, _, _ = adm.validate_ha_action(domain="switch", service="turn_off", entity_id="switch.pc_smart_plug_pro")
+        catastrophic_locked = (not lock_ok and lock_code == 403) and (not plug_ok and plug_code == 403)
+        backup = run_backup_and_integrity_verifier(sub0_root=sub0_root)
+        checks = {
+            "touch0_dual_apk_under_cap": dual_apk_ok,
+            "admin_mode_default_off": admin_default_off,
+            "catastrophic_locks_enforced_403": catastrophic_locked,
+            "vehicle0_dry_run_and_sc_cap": bool(V0_DRY_RUN) and SC_IMF_CAP_USD == 500.0,
+            "sub0_backups_and_wal_ok": bool(backup.get("ok")),
+        }
+        all_ok = all(checks.values())
+        payload = {
+            "schema": "zero_suite_doctor_v1",
+            "ok": all_ok,
+            "passed_count": sum(1 for v in checks.values() if v),
+            "total_count": len(checks),
+            "checks": checks,
+            "apks": [{"filename": a["filename"], "mb": a["mb"], "within_cap": a["within_cap"]} for a in apks],
+            "spend_usd": 0.0,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"ZERO-SUITE DOCTOR: {'PASS' if all_ok else 'FAIL'} ({payload['passed_count']}/{payload['total_count']} checks | $0.00)")
         return 0 if all_ok else 1
 
     if args.dry_run:
